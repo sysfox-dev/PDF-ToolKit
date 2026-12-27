@@ -21,7 +21,15 @@ import {
   PageOrganizerView,
   SplitStudioModal,
 } from '@/components/organizer';
-import { AnnotationLayer, AnnotationToolbar, AnnotationsSidebar } from '@/components/annotations';
+import {
+  AnnotationLayer,
+  AnnotationToolbar,
+  AnnotationsSidebar,
+  MeasurementOverlay,
+  MeasurementPanel,
+  SignatureModal,
+  type DisplayMeasurementUnit,
+} from '@/components/annotations';
 import {
   HeaderFooterModal,
   RedactionModal,
@@ -107,6 +115,10 @@ export function App() {
     isTauriEnvironment() ? 'pdf-toolkit-rust' : 'browser-fallback',
   );
   const [presentationMode, setPresentationMode] = useState(false);
+  const [signatureModalOpen, setSignatureModalOpen] = useState(false);
+  const [measureScaleRatio, setMeasureScaleRatio] = useState(1);
+  const [measureUnit, setMeasureUnit] = useState<DisplayMeasurementUnit>('mm');
+  const [measureSnapEnabled, setMeasureSnapEnabled] = useState(true);
   const [viewportStats, setViewportStats] = useState({
     activeDomPages: 0,
     totalPages: 0,
@@ -115,7 +127,12 @@ export function App() {
     memoryMb: 0,
   });
 
+  const currentPage = useAppStore((s) => s.currentPage);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
+  const isMeasureTool =
+    activeTool === 'measure_distance' ||
+    activeTool === 'measure_perimeter' ||
+    activeTool === 'measure_area';
 
   useEffect(() => {
     let active = true;
@@ -242,7 +259,30 @@ export function App() {
         }
         subToolbarContent={
           activeTab && appMode === 'annotate' ? (
-            <AnnotationToolbar docId={activeTab.id} />
+            <AnnotationToolbar
+              docId={activeTab.id}
+              onOpenSignature={() => setSignatureModalOpen(true)}
+            />
+          ) : undefined
+        }
+        rightInspectorTitle={
+          activeTab && isMeasureTool
+            ? locale === 'zh-CN'
+              ? '测量工具'
+              : 'Measurements'
+            : undefined
+        }
+        rightInspectorContent={
+          activeTab && isMeasureTool ? (
+            <MeasurementPanel
+              docId={activeTab.id}
+              scaleRatio={measureScaleRatio}
+              unit={measureUnit}
+              snapEnabled={measureSnapEnabled}
+              onScaleRatioChange={setMeasureScaleRatio}
+              onUnitChange={setMeasureUnit}
+              onSnapChange={setMeasureSnapEnabled}
+            />
           ) : undefined
         }
         annotationsContent={
@@ -284,6 +324,17 @@ export function App() {
                   scale={scale}
                   rotation={rotation}
                 />
+                <MeasurementOverlay
+                  docId={activeTab.id}
+                  pageIndex={pageNumber - 1}
+                  width={width}
+                  height={height}
+                  pageWidthPt={activeTab.geometries[pageNumber - 1]?.width}
+                  pageHeightPt={activeTab.geometries[pageNumber - 1]?.height}
+                  scaleRatio={measureScaleRatio}
+                  unit={measureUnit}
+                  snapEnabled={measureSnapEnabled}
+                />
                 <RedactionOverlay
                   docId={activeTab.id}
                   pageIndex={pageNumber - 1}
@@ -309,6 +360,12 @@ export function App() {
         />
       )}
       {activeModal === 'redact_apply' && <RedactionModal open onClose={closeModal} />}
+      <SignatureModal
+        open={signatureModalOpen}
+        onClose={() => setSignatureModalOpen(false)}
+        docId={activeTab?.id ?? null}
+        pageIndex={currentPage - 1}
+      />
     </>
   );
 }

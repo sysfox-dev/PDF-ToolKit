@@ -37,13 +37,16 @@ function downloadTextFile(filename: string, content: string, mime: string): void
   URL.revokeObjectURL(url);
 }
 
+const EMPTY_ANNOTATIONS: Annotation[] = [];
+
 export const AnnotationsSidebar: React.FC<AnnotationsSidebarProps> = ({
   docId,
   documentName = 'document.pdf',
   onJumpToAnnotation,
 }) => {
   const locale = useAppStore((s) => s.locale);
-  const annotations = useAppStore((s) => (docId ? s.annotationsByDoc[docId] ?? [] : []));
+  const rawAnnotations = useAppStore((s) => (docId ? s.annotationsByDoc[docId] : undefined));
+  const annotations = rawAnnotations ?? EMPTY_ANNOTATIONS;
   const selectedId = useAppStore((s) => s.selectedAnnotationId);
   const selectAnnotation = useAppStore((s) => s.selectAnnotation);
   const updateAnnotation = useAppStore((s) => s.updateAnnotation);
