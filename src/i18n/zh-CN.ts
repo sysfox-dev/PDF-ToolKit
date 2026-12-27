@@ -1,0 +1,62 @@
+export const zhCN = {
+  app: {
+    name: 'PDF-Toolkit',
+    tagline: '高性能本地 PDF 工作站',
+    engineReady: '引擎已就绪',
+    browserFallback: '浏览器预览模式',
+    tauriNative: '桌面原生引擎',
+  },
+  modes: {
+    view: '阅读',
+    annotate: '批注',
+    edit: '编辑',
+    forms: '表单',
+    organize: '页面',
+    tools: '工具',
+  },
+  actions: {
+    open: '打开文件',
+    save: '保存',
+    saveAs: '另存为',
+    undo: '撤销',
+    redo: '重做',
+    search: '搜索',
+    close: '关闭',
+    cancel: '取消',
+    confirm: '确定',
+    apply: '应用',
+    generateSample: '加载示例 PDF',
+    generateStress: '压力测试 PDF',
+  },
+  view: {
+    continuous: '连续滚动',
+    single: '单页',
+    twoPage: '双页',
+    twoPageCover: '双页封面',
+    fitWidth: '适应宽度',
+    fitPage: '适应页面',
+    actualSize: '实际大小',
+    themeLight: '浅色',
+    themeDark: '深色',
+    themeSepia: '护眼',
+  },
+  sidebar: {
+    thumbnails: '缩略图',
+    outline: '目录',
+    bookmarks: '书签',
+    annotations: '批注',
+  },
+  status: {
+    page: '页码',
+    zoom: '缩放',
+    noDocument: '未打开文档',
+    modified: '已修改',
+    readOnly: '只读',
+  },
+  empty: {
+    title: '打开或拖入 PDF 文档',
+    subtitle: '所有处理均在本地完成，支持高速渲染、批注、编辑、页面编排与压缩加密。',
+  },
+} as const;
+
+export type TranslationDict = typeof zhCN;

@@ -1,0 +1,784 @@
+import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
+import type {
+  BatesConfig,
+  CompressOptions,
+  CropBox,
+  DiffResult,
+  HeaderFooterConfig,
+  InspectResult,
+  OptimizeResult,
+  OutlineItem,
+  PageRange,
+  PdfMetadata,
+  RedactionMark,
+  SecurityOptions,
+  WatermarkConfig,
+} from '@/types/pdf';
+
+export interface OpenedFilePayload {
+  name: string;
+  filePath: string | null;
+  bytes: Uint8Array;
+}
+
+export interface PingResponse {
+  status: string;
+  engine: string;
+  version: string;
+}
+
+export function isTauriEnvironment(): boolean {
+  return typeof window !== 'undefined' && typeof window.__TAURI_INTERNALS__ !== 'undefined';
+}
+
+async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<T>(cmd, args);
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = Number.parseInt(full || '000000', 16);
+  return {
+    r: ((num >> 16) & 255) / 255,
+    g: ((num >> 8) & 255) / 255,
+    b: (num & 255) / 255,
+  };
+}
+
+function parsePageIndices(rangeStr: string | undefined, pageCount: number): number[] {
+  if (!rangeStr || !rangeStr.trim()) {
+    return Array.from({ length: pageCount }, (_, i) => i);
+  }
+  const set = new Set<number>();
+  for (const part of rangeStr.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (trimmed.includes('-')) {
+      const [a, b] = trimmed.split('-').map((n) => Number.parseInt(n.trim(), 10));
+      if (Number.isFinite(a) && Number.isFinite(b)) {
+        const start = Math.max(1, Math.min(a, b));
+        const end = Math.min(pageCount, Math.max(a, b));
+        for (let i = start; i <= end; i++) set.add(i - 1);
+      }
+    } else {
+      const n = Number.parseInt(trimmed, 10);
+      if (Number.isFinite(n) && n >= 1 && n <= pageCount) set.add(n - 1);
+    }
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+/* ------------------------------------------------------------------ */
+/* Health Check                                                       */
+/* ------------------------------------------------------------------ */
+
+export async function pingEngine(): Promise<PingResponse> {
+  if (isTauriEnvironment()) {
+    return invokeTauri<PingResponse>('ping');
+  }
+  return { status: 'ok', engine: 'browser-fallback', version: '0.1.0' };
+}
+
+/* ------------------------------------------------------------------ */
+/* File Dialogs & I/O                                                 */
+/* ------------------------------------------------------------------ */
+
+export async function openPdfDialog(multiple = false): Promise<OpenedFilePayload[]> {
+  if (isTauriEnvironment()) {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    const selected = await open({
+      multiple,
+      filters: [{ name: 'PDF Documents', extensions: ['pdf'] }],
+    });
+    if (!selected) return [];
+    const paths = Array.isArray(selected) ? selected : [selected];
+    const results: OpenedFilePayload[] = [];
+    for (const filePath of paths) {
+      const raw = await readFile(filePath);
+      const name = filePath.split(/[\\/]/).pop() ?? 'document.pdf';
+      results.push({ name, filePath, bytes: new Uint8Array(raw) });
+    }
+    return results;
+  }
+
+  return new Promise<OpenedFilePayload[]>((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/pdf,.pdf';
+    input.multiple = multiple;
+    input.onchange = async () => {
+      const files = Array.from(input.files ?? []);
+      const results = await Promise.all(
+        files.map(async (file) => ({
+          name: file.name,
+          filePath: null,
+          bytes: new Uint8Array(await file.arrayBuffer()),
+        })),
+      );
+      resolve(results);
+    };
+    input.oncancel = () => resolve([]);
+    input.click();
+  });
+}
+
+export async function savePdfDialog(
+  bytes: Uint8Array,
+  suggestedName = 'document.pdf',
+  existingPath?: string | null,
+): Promise<string | null> {
+  if (isTauriEnvironment()) {
+    const { save } = await import('@tauri-apps/plugin-dialog');
+    const { writeFile } = await import('@tauri-apps/plugin-fs');
+    const targetPath =
+      existingPath ??
+      (await save({
+        defaultPath: suggestedName,
+        filters: [{ name: 'PDF Documents', extensions: ['pdf'] }],
+      }));
+    if (!targetPath) return null;
+    await writeFile(targetPath, bytes);
+    return targetPath;
+  }
+
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = suggestedName;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return suggestedName;
+}
+
+export async function saveTextFileDialog(
+  content: string,
+  suggestedName: string,
+  extension: 'txt' | 'md' | 'json' = 'txt',
+): Promise<string | null> {
+  if (isTauriEnvironment()) {
+    const { save } = await import('@tauri-apps/plugin-dialog');
+    const { writeTextFile } = await import('@tauri-apps/plugin-fs');
+    const targetPath = await save({
+      defaultPath: suggestedName,
+      filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+    });
+    if (!targetPath) return null;
+    await writeTextFile(targetPath, content);
+    return targetPath;
+  }
+
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = suggestedName;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return suggestedName;
+}
+
+/* ------------------------------------------------------------------ */
+/* Inspect, Metadata & Outlines                                       */
+/* ------------------------------------------------------------------ */
+
+export async function inspectPdf(bytes: Uint8Array): Promise<InspectResult> {
+  if (isTauriEnvironment()) {
+    try {
+      return await invokeTauri<InspectResult>('inspect_pdf', { bytesBase64: bytesToBase64(bytes) });
+    } catch {
+      // Fall through to pdf-lib fallback while Rust stub is pending
+    }
+  }
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  return {
+    pageCount: doc.getPageCount(),
+    pdfVersion: '1.7',
+    fileSizeBytes: bytes.byteLength,
+    encrypted: doc.isEncrypted,
+    title: doc.getTitle() || undefined,
+    author: doc.getAuthor() || undefined,
+    subject: doc.getSubject() || undefined,
+    keywords: doc.getKeywords() || undefined,
+    creator: doc.getCreator() || undefined,
+    producer: doc.getProducer() || undefined,
+  };
+}
+
+export async function updatePdfMetadata(
+  bytes: Uint8Array,
+  metadata: PdfMetadata,
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  if (metadata.title !== undefined) doc.setTitle(metadata.title);
+  if (metadata.author !== undefined) doc.setAuthor(metadata.author);
+  if (metadata.subject !== undefined) doc.setSubject(metadata.subject);
+  if (metadata.keywords !== undefined) {
+    doc.setKeywords(
+      metadata.keywords
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean),
+    );
+  }
+  if (metadata.creator !== undefined) doc.setCreator(metadata.creator);
+  if (metadata.producer !== undefined) doc.setProducer(metadata.producer);
+  doc.setModificationDate(new Date());
+  return doc.save();
+}
+
+export async function getPdfOutlines(_bytes: Uint8Array): Promise<OutlineItem[]> {
+  // Real outline extraction is handled by PDF.js document proxy in viewer-perf
+  return [];
+}
+
+/* ------------------------------------------------------------------ */
+/* Page Operations: Merge, Split, Reorder, Rotate, Crop               */
+/* ------------------------------------------------------------------ */
+
+export async function mergePdfs(inputs: Uint8Array[]): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('merge_pdfs', {
+        inputsBase64: inputs.map(bytesToBase64),
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  const merged = await PDFDocument.create();
+  for (const data of inputs) {
+    const src = await PDFDocument.load(data, { ignoreEncryption: true });
+    const copied = await merged.copyPages(src, src.getPageIndices());
+    copied.forEach((p) => merged.addPage(p));
+  }
+  return merged.save();
+}
+
+export async function splitPdf(bytes: Uint8Array, ranges: PageRange[]): Promise<Uint8Array[]> {
+  if (isTauriEnvironment()) {
+    try {
+      const parts = await invokeTauri<string[]>('split_pdf', {
+        bytesBase64: bytesToBase64(bytes),
+        ranges,
+      });
+      return parts.map(base64ToBytes);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const outputs: Uint8Array[] = [];
+  for (const range of ranges) {
+    const out = await PDFDocument.create();
+    const indices: number[] = [];
+    for (let i = range.start; i <= range.end; i++) {
+      if (i >= 0 && i < src.getPageCount()) indices.push(i);
+    }
+    if (indices.length === 0) continue;
+    const copied = await out.copyPages(src, indices);
+    copied.forEach((p) => out.addPage(p));
+    outputs.push(await out.save());
+  }
+  return outputs;
+}
+
+export async function reorderPages(bytes: Uint8Array, order: number[]): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('reorder_pages', {
+        bytesBase64: bytesToBase64(bytes),
+        order,
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const out = await PDFDocument.create();
+  const validOrder = order.filter((idx) => idx >= 0 && idx < src.getPageCount());
+  const copied = await out.copyPages(src, validOrder);
+  copied.forEach((p) => out.addPage(p));
+  return out.save();
+}
+
+export async function rotatePages(
+  bytes: Uint8Array,
+  pageIndices: number[],
+  deltaDegrees: number,
+): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('rotate_pages', {
+        bytesBase64: bytesToBase64(bytes),
+        pages: pageIndices,
+        degrees: deltaDegrees,
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const pages = doc.getPages();
+  for (const idx of pageIndices) {
+    const page = pages[idx];
+    if (!page) continue;
+    const current = page.getRotation().angle;
+    const next = ((current + deltaDegrees) % 360 + 360) % 360;
+    page.setRotation(degrees(next));
+  }
+  return doc.save();
+}
+
+export async function cropPages(
+  bytes: Uint8Array,
+  pageIndices: number[],
+  crop: CropBox,
+): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('crop_pages', {
+        bytesBase64: bytesToBase64(bytes),
+        pages: pageIndices,
+        boxRect: [crop.left, crop.bottom, crop.right, crop.top],
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const pages = doc.getPages();
+  for (const idx of pageIndices) {
+    const page = pages[idx];
+    if (!page) continue;
+    const { x, y, width, height } = page.getMediaBox();
+    const newW = Math.max(10, width - crop.left - crop.right);
+    const newH = Math.max(10, height - crop.top - crop.bottom);
+    page.setCropBox(x + crop.left, y + crop.bottom, newW, newH);
+  }
+  return doc.save();
+}
+
+/* ------------------------------------------------------------------ */
+/* Compress / Optimize                                                */
+/* ------------------------------------------------------------------ */
+
+export async function compressPdf(
+  bytes: Uint8Array,
+  options: CompressOptions,
+): Promise<{ bytes: Uint8Array; result: OptimizeResult }> {
+  if (isTauriEnvironment()) {
+    try {
+      const resp = await invokeTauri<{ bytesBase64: string; result: OptimizeResult }>(
+        'optimize_pdf',
+        { bytesBase64: bytesToBase64(bytes), options },
+      );
+      return { bytes: base64ToBytes(resp.bytesBase64), result: resp.result };
+    } catch {
+      // Fallback to pdf-lib object stream re-save
+    }
+  }
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  if (options.stripMetadata) {
+    doc.setTitle('');
+    doc.setAuthor('');
+    doc.setSubject('');
+    doc.setKeywords([]);
+    doc.setCreator('');
+    doc.setProducer('');
+  }
+  const out = await doc.save({ useObjectStreams: options.compressStreams });
+  const originalSize = bytes.byteLength;
+  const optimizedSize = out.byteLength;
+  const savingsPercent =
+    originalSize > 0 ? Number((((originalSize - optimizedSize) / originalSize) * 100).toFixed(2)) : 0;
+  return {
+    bytes: out,
+    result: {
+      originalSize,
+      optimizedSize,
+      savingsPercent,
+      objectsRemoved: 0,
+      streamsCompressed: options.compressStreams ? doc.getPageCount() : 0,
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Security: Encrypt, Decrypt, Sanitize                               */
+/* ------------------------------------------------------------------ */
+
+export async function encryptPdf(
+  bytes: Uint8Array,
+  options: SecurityOptions,
+): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    const b64 = await invokeTauri<string>('encrypt_pdf', {
+      bytesBase64: bytesToBase64(bytes),
+      options,
+    });
+    return base64ToBytes(b64);
+  }
+  throw new Error('PDF encryption requires the desktop Rust backend.');
+}
+
+export async function decryptPdf(bytes: Uint8Array, password: string): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    const b64 = await invokeTauri<string>('decrypt_pdf', {
+      bytesBase64: bytesToBase64(bytes),
+      password,
+    });
+    return base64ToBytes(b64);
+  }
+  throw new Error('PDF decryption requires the desktop Rust backend.');
+}
+
+export async function sanitizePdf(bytes: Uint8Array): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('sanitize_pdf', {
+        bytesBase64: bytesToBase64(bytes),
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback strips basic document metadata
+    }
+  }
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  doc.setTitle('');
+  doc.setAuthor('');
+  doc.setSubject('');
+  doc.setKeywords([]);
+  doc.setCreator('');
+  doc.setProducer('');
+  return doc.save({ useObjectStreams: true });
+}
+
+/* ------------------------------------------------------------------ */
+/* Watermark, Header/Footer, Bates                                    */
+/* ------------------------------------------------------------------ */
+
+export async function applyWatermark(
+  bytes: Uint8Array,
+  config: WatermarkConfig,
+): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('apply_watermark', {
+        bytesBase64: bytesToBase64(bytes),
+        config,
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  const pages = doc.getPages();
+  const targetIndices = parsePageIndices(config.pageRange, pages.length);
+  const c = hexToRgb(config.color);
+  const color = rgb(c.r, c.g, c.b);
+
+  for (const idx of targetIndices) {
+    const page = pages[idx];
+    const { width, height } = page.getSize();
+    const textWidth = font.widthOfTextAtSize(config.text, config.fontSize);
+    page.drawText(config.text, {
+      x: (width - textWidth) / 2,
+      y: height / 2 - config.fontSize / 2,
+      size: config.fontSize,
+      font,
+      color,
+      opacity: config.opacity,
+      rotate: degrees(config.rotation),
+    });
+  }
+  return doc.save();
+}
+
+export async function applyHeaderFooter(
+  bytes: Uint8Array,
+  config: HeaderFooterConfig,
+): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('apply_header_footer', {
+        bytesBase64: bytesToBase64(bytes),
+        config,
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const pages = doc.getPages();
+  const targetIndices = parsePageIndices(config.pageRange, pages.length);
+  const c = hexToRgb(config.color);
+  const color = rgb(c.r, c.g, c.b);
+  const total = pages.length;
+  const startNo = config.startNumber ?? 1;
+
+  const resolveTokens = (template: string, pageNum: number): string =>
+    template
+      .replaceAll('{page}', String(pageNum))
+      .replaceAll('{total}', String(total))
+      .replaceAll('{date}', new Date().toISOString().slice(0, 10));
+
+  for (const idx of targetIndices) {
+    const page = pages[idx];
+    const { width, height } = page.getSize();
+    const pageNum = idx + startNo;
+    const draw = (tpl: string, xMode: 'left' | 'center' | 'right', y: number) => {
+      const text = resolveTokens(tpl, pageNum);
+      if (!text) return;
+      const tw = font.widthOfTextAtSize(text, config.fontSize);
+      const x =
+        xMode === 'left'
+          ? config.margin
+          : xMode === 'center'
+            ? (width - tw) / 2
+            : width - config.margin - tw;
+      page.drawText(text, { x, y, size: config.fontSize, font, color });
+    };
+    const topY = height - config.margin;
+    const botY = config.margin;
+    draw(config.headerLeft, 'left', topY);
+    draw(config.headerCenter, 'center', topY);
+    draw(config.headerRight, 'right', topY);
+    draw(config.footerLeft, 'left', botY);
+    draw(config.footerCenter, 'center', botY);
+    draw(config.footerRight, 'right', botY);
+  }
+  return doc.save();
+}
+
+export async function applyBates(bytes: Uint8Array, config: BatesConfig): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('apply_bates', {
+        bytesBase64: bytesToBase64(bytes),
+        config,
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const font = await doc.embedFont(StandardFonts.CourierBold);
+  const pages = doc.getPages();
+  const targetIndices = parsePageIndices(config.pageRange, pages.length);
+  const c = hexToRgb(config.color);
+  const color = rgb(c.r, c.g, c.b);
+
+  targetIndices.forEach((idx, i) => {
+    const page = pages[idx];
+    const { width, height } = page.getSize();
+    const numStr = String(config.startNumber + i).padStart(config.digits, '0');
+    const text = `${config.prefix}${numStr}${config.suffix}`;
+    const tw = font.widthOfTextAtSize(text, config.fontSize);
+    const isTop = config.position.startsWith('top');
+    const y = isTop ? height - config.margin : config.margin;
+    const x = config.position.endsWith('left')
+      ? config.margin
+      : config.position.endsWith('center')
+        ? (width - tw) / 2
+        : width - config.margin - tw;
+    page.drawText(text, { x, y, size: config.fontSize, font, color });
+  });
+  return doc.save();
+}
+
+/* ------------------------------------------------------------------ */
+/* Redaction                                                          */
+/* ------------------------------------------------------------------ */
+
+export async function applyRedactions(
+  bytes: Uint8Array,
+  marks: RedactionMark[],
+): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('apply_redactions', {
+        bytesBase64: bytesToBase64(bytes),
+        regions: marks.map((m) => ({
+          pageIndex: m.pageIndex,
+          x: m.rect.x,
+          y: m.rect.y,
+          width: m.rect.width,
+          height: m.rect.height,
+          fillColor: m.fillColor,
+          overlayText: m.overlayText,
+        })),
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback overlays redaction rectangles (visual only in browser mode)
+    }
+  }
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const pages = doc.getPages();
+  for (const mark of marks) {
+    const page = pages[mark.pageIndex];
+    if (!page) continue;
+    const { width, height } = page.getSize();
+    const c = hexToRgb(mark.fillColor || '#000000');
+    page.drawRectangle({
+      x: mark.rect.x * width,
+      y: height - (mark.rect.y + mark.rect.height) * height,
+      width: mark.rect.width * width,
+      height: mark.rect.height * height,
+      color: rgb(c.r, c.g, c.b),
+    });
+  }
+  return doc.save();
+}
+
+/* ------------------------------------------------------------------ */
+/* Conversion & Comparison                                            */
+/* ------------------------------------------------------------------ */
+
+export async function imagesToPdf(imageBytesList: { bytes: Uint8Array; mimeType: string }[]): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('images_to_pdf', {
+        imagesBase64: imageBytesList.map((i) => bytesToBase64(i.bytes)),
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  const doc = await PDFDocument.create();
+  for (const imgItem of imageBytesList) {
+    const embedded =
+      imgItem.mimeType === 'image/png'
+        ? await doc.embedPng(imgItem.bytes)
+        : await doc.embedJpg(imgItem.bytes);
+    const page = doc.addPage([embedded.width, embedded.height]);
+    page.drawImage(embedded, { x: 0, y: 0, width: embedded.width, height: embedded.height });
+  }
+  return doc.save();
+}
+
+export async function extractText(bytes: Uint8Array, pages?: number[]): Promise<string> {
+  if (isTauriEnvironment()) {
+    try {
+      return await invokeTauri<string>('extract_text', {
+        bytesBase64: bytesToBase64(bytes),
+        pages,
+      });
+    } catch {
+      // Fallback via PDF.js
+    }
+  }
+  const pdfjs = await import('pdfjs-dist');
+  const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+  const targets = pages ?? Array.from({ length: doc.numPages }, (_, i) => i);
+  const chunks: string[] = [];
+  for (const idx of targets) {
+    if (idx < 0 || idx >= doc.numPages) continue;
+    const page = await doc.getPage(idx + 1);
+    const content = await page.getTextContent();
+    const lines = content.items
+      .map((item) => ('str' in item ? item.str : ''))
+      .join(' ')
+      .trim();
+    chunks.push(`--- Page ${idx + 1} ---\n${lines}`);
+  }
+  await doc.destroy();
+  return chunks.join('\n\n');
+}
+
+export async function extractMarkdown(bytes: Uint8Array, pages?: number[]): Promise<string> {
+  if (isTauriEnvironment()) {
+    try {
+      return await invokeTauri<string>('extract_markdown', {
+        bytesBase64: bytesToBase64(bytes),
+        pages,
+      });
+    } catch {
+      // Fallback reuses extractText
+    }
+  }
+  const text = await extractText(bytes, pages);
+  return text.replace(/^--- Page (\d+) ---$/gm, '## Page $1');
+}
+
+export async function diffPdfs(left: Uint8Array, right: Uint8Array): Promise<DiffResult> {
+  if (isTauriEnvironment()) {
+    try {
+      return await invokeTauri<DiffResult>('diff_pdfs', {
+        leftBase64: bytesToBase64(left),
+        rightBase64: bytesToBase64(right),
+      });
+    } catch {
+      // Fallback line-based comparison via extractText
+    }
+  }
+  const [leftText, rightText] = await Promise.all([extractText(left), extractText(right)]);
+  const splitPages = (s: string) => s.split(/^--- Page \d+ ---$/gm).slice(1);
+  const lPages = splitPages(leftText);
+  const rPages = splitPages(rightText);
+  const maxLen = Math.max(lPages.length, rPages.length);
+  const pages: DiffResult['pages'] = [];
+  let changedPages = 0;
+
+  for (let i = 0; i < maxLen; i++) {
+    const l = (lPages[i] ?? '').trim();
+    const r = (rPages[i] ?? '').trim();
+    if (l === r) {
+      pages.push({ pageIndex: i, status: 'identical', addedLines: [], removedLines: [] });
+    } else if (i >= lPages.length) {
+      changedPages++;
+      pages.push({ pageIndex: i, status: 'added', addedLines: r ? [r] : [], removedLines: [] });
+    } else if (i >= rPages.length) {
+      changedPages++;
+      pages.push({ pageIndex: i, status: 'removed', addedLines: [], removedLines: l ? [l] : [] });
+    } else {
+      changedPages++;
+      pages.push({
+        pageIndex: i,
+        status: 'modified',
+        addedLines: r ? [r] : [],
+        removedLines: l ? [l] : [],
+      });
+    }
+  }
+  return {
+    leftPageCount: lPages.length,
+    rightPageCount: rPages.length,
+    changedPages,
+    pages,
+  };
+}

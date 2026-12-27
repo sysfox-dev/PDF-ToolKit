@@ -1,0 +1,62 @@
+import type { TranslationDict } from './zh-CN';
+
+export const enUS: { [K in keyof TranslationDict]: { [P in keyof TranslationDict[K]]: string } } = {
+  app: {
+    name: 'PDF-Toolkit',
+    tagline: 'High-Performance Local PDF Workstation',
+    engineReady: 'Engine Ready',
+    browserFallback: 'Browser Preview Mode',
+    tauriNative: 'Native Desktop Engine',
+  },
+  modes: {
+    view: 'View',
+    annotate: 'Annotate',
+    edit: 'Edit',
+    forms: 'Forms',
+    organize: 'Organize',
+    tools: 'Tools',
+  },
+  actions: {
+    open: 'Open File',
+    save: 'Save',
+    saveAs: 'Save As',
+    undo: 'Undo',
+    redo: 'Redo',
+    search: 'Search',
+    close: 'Close',
+    cancel: 'Cancel',
+    confirm: 'Confirm',
+    apply: 'Apply',
+    generateSample: 'Load Sample PDF',
+    generateStress: 'Stress Test PDF',
+  },
+  view: {
+    continuous: 'Continuous',
+    single: 'Single Page',
+    twoPage: 'Two-Page',
+    twoPageCover: 'Two-Page Cover',
+    fitWidth: 'Fit Width',
+    fitPage: 'Fit Page',
+    actualSize: 'Actual Size',
+    themeLight: 'Light',
+    themeDark: 'Dark',
+    themeSepia: 'Sepia',
+  },
+  sidebar: {
+    thumbnails: 'Thumbnails',
+    outline: 'Outline',
+    bookmarks: 'Bookmarks',
+    annotations: 'Annotations',
+  },
+  status: {
+    page: 'Page',
+    zoom: 'Zoom',
+    noDocument: 'No Document',
+    modified: 'Modified',
+    readOnly: 'Read-only',
+  },
+  empty: {
+    title: 'Open or Drop a PDF Document',
+    subtitle: 'All processing runs locally with fast rendering, annotations, editing, page organization, and security tools.',
+  },
+};
