@@ -21,10 +21,16 @@ import {
   PageOrganizerView,
   SplitStudioModal,
 } from '@/components/organizer';
-import { AnnotationToolbar, AnnotationsSidebar } from '@/components/annotations';
-import { HeaderFooterModal, RedactionModal, WatermarkModal } from '@/components/tools';
+import { AnnotationLayer, AnnotationToolbar, AnnotationsSidebar } from '@/components/annotations';
+import {
+  HeaderFooterModal,
+  RedactionModal,
+  RedactionOverlay,
+  WatermarkModal,
+} from '@/components/tools';
+import { PdfViewport, PerfHud } from '@/components/viewer';
 import { serializePdfDocument } from '@/engine/pdfSerializer';
-import type { PageGeometry, ToolModalId } from '@/types/pdf';
+import type { PageGeometry, PageRotation, ToolModalId } from '@/types/pdf';
 
 async function loadDocumentTabFromBytes(
   name: string,
@@ -82,6 +88,7 @@ async function loadDocumentTabFromBytes(
 export function App() {
   const locale = useAppStore((s) => s.locale);
   const appMode = useAppStore((s) => s.appMode);
+  const activeTool = useAppStore((s) => s.activeTool);
   const tabs = useAppStore((s) => s.tabs);
   const activeTabId = useAppStore((s) => s.activeTabId);
   const openTab = useAppStore((s) => s.openTab);
@@ -99,6 +106,14 @@ export function App() {
   const [engineLabel, setEngineLabel] = useState<string>(
     isTauriEnvironment() ? 'pdf-toolkit-rust' : 'browser-fallback',
   );
+  const [presentationMode, setPresentationMode] = useState(false);
+  const [viewportStats, setViewportStats] = useState({
+    activeDomPages: 0,
+    totalPages: 0,
+    cacheHitRate: 0,
+    cachedPages: 0,
+    memoryMb: 0,
+  });
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
 
@@ -217,6 +232,14 @@ export function App() {
         onSave={handleSave}
         onExport={handleSave}
         onOpenToolModal={handleOpenToolModal}
+        onTogglePresentation={() => setPresentationMode((v) => !v)}
+        floatingOverlayContent={
+          <PerfHud
+            activeDomPages={viewportStats.activeDomPages}
+            totalPages={viewportStats.totalPages}
+            cacheHitRate={viewportStats.cacheHitRate}
+          />
+        }
         subToolbarContent={
           activeTab && appMode === 'annotate' ? (
             <AnnotationToolbar docId={activeTab.id} />
@@ -240,30 +263,37 @@ export function App() {
         }
       >
         {activeTab && (
-          <div className="flex h-full w-full items-center justify-center p-8">
-            <div
-              className="flex w-full max-w-xl flex-col gap-3 rounded-xl border p-6"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-subtle)',
-                boxShadow: 'var(--shadow-page)',
-              }}
-            >
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">{activeTab.name}</h2>
-                <span
-                  className="rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
-                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' }}
-                >
-                  {activeTab.pageCount} pages
-                </span>
-              </div>
-              <p className="text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                {(activeTab.fileSizeBytes / 1024).toFixed(1)} KB · PDF{' '}
-                {activeTab.metadata.pdfVersion ?? '1.7'}
-              </p>
-            </div>
-          </div>
+          <PdfViewport
+            tab={activeTab}
+            presentationMode={presentationMode}
+            onExitPresentation={() => setPresentationMode(false)}
+            onViewportStats={setViewportStats}
+            renderPageOverlay={(
+              pageNumber: number,
+              width: number,
+              height: number,
+              scale: number,
+              rotation: PageRotation,
+            ) => (
+              <>
+                <AnnotationLayer
+                  docId={activeTab.id}
+                  pageIndex={pageNumber - 1}
+                  width={width}
+                  height={height}
+                  scale={scale}
+                  rotation={rotation}
+                />
+                <RedactionOverlay
+                  docId={activeTab.id}
+                  pageIndex={pageNumber - 1}
+                  width={width}
+                  height={height}
+                  active={activeTool === 'redact'}
+                />
+              </>
+            )}
+          />
         )}
       </AppShell>
 
