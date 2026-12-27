@@ -191,3 +191,96 @@ export function normalizeDragRect(
     height: Number((h / containerH).toFixed(4)),
   };
 }
+
+export interface PixelDiffResult {
+  diffPixels: number;
+  totalPixels: number;
+  diffPercent: number;
+  heatmapData: Uint8ClampedArray;
+}
+
+/**
+ * Computes a pixel-level alpha heatmap buffer comparing two equal-sized RGBA ImageData arrays.
+ * Changed pixels are highlighted in crimson-red alpha overlay.
+ */
+export function computePixelDiffHeatmap(
+  leftData: Uint8ClampedArray,
+  rightData: Uint8ClampedArray,
+  width: number,
+  height: number,
+  threshold = 24,
+): PixelDiffResult {
+  const totalPixels = Math.max(0, width * height);
+  const out = new Uint8ClampedArray(totalPixels * 4);
+  let diffPixels = 0;
+
+  for (let i = 0; i < totalPixels; i++) {
+    const off = i * 4;
+    const dr = Math.abs((leftData[off] ?? 255) - (rightData[off] ?? 255));
+    const dg = Math.abs((leftData[off + 1] ?? 255) - (rightData[off + 1] ?? 255));
+    const db = Math.abs((leftData[off + 2] ?? 255) - (rightData[off + 2] ?? 255));
+    const delta = dr + dg + db;
+
+    if (delta > threshold) {
+      diffPixels++;
+      out[off] = 220;
+      out[off + 1] = 38;
+      out[off + 2] = 38;
+      out[off + 3] = Math.min(200, Math.max(70, Math.round(delta * 0.6)));
+    } else {
+      out[off + 3] = 0;
+    }
+  }
+
+  const diffPercent =
+    totalPixels > 0 ? Number(((diffPixels / totalPixels) * 100).toFixed(2)) : 0;
+
+  return { diffPixels, totalPixels, diffPercent, heatmapData: out };
+}
+
+export interface LineDiffEntry {
+  kind: 'unchanged' | 'added' | 'removed';
+  text: string;
+}
+
+/**
+ * Produces a structured line diff between two page text blocks.
+ */
+export function computeStructuredLineDiff(leftText: string, rightText: string): LineDiffEntry[] {
+  const leftLines = leftText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const rightLines = rightText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const rightSet = new Set(rightLines);
+  const leftSet = new Set(leftLines);
+  const entries: LineDiffEntry[] = [];
+
+  for (const line of leftLines) {
+    if (rightSet.has(line)) {
+      entries.push({ kind: 'unchanged', text: line });
+    } else {
+      entries.push({ kind: 'removed', text: line });
+    }
+  }
+  for (const line of rightLines) {
+    if (!leftSet.has(line)) {
+      entries.push({ kind: 'added', text: line });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Formats OCR page results as plain text or Markdown.
+ */
+export function formatOcrOutput(
+  pages: { pageIndex: number; text: string }[],
+  format: 'txt' | 'md',
+): string {
+  if (format === 'md') {
+    return pages
+      .map((p) => `## Page ${p.pageIndex + 1}\n\n${p.text.trim()}`)
+      .join('\n\n---\n\n');
+  }
+  return pages
+    .map((p) => `--- Page ${p.pageIndex + 1} ---\n${p.text.trim()}`)
+    .join('\n\n');
+}

@@ -10,4 +10,6 @@ export {
   type ConvertExportModalProps,
   type ConvertTab,
 } from './ConvertExportModal';
+export { CompareView, type CompareViewProps } from './CompareView';
+export { OcrModal, type OcrModalProps } from './OcrModal';
 export * from './toolsUtils';

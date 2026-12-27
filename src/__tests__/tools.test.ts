@@ -3,17 +3,22 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { createElement } from 'react';
 import { PDFDocument } from 'pdf-lib';
 import {
+  computePixelDiffHeatmap,
+  computeStructuredLineDiff,
   formatBatesNumber,
+  formatOcrOutput,
   normalizeDragRect,
   parsePageRange,
   resolveHeaderFooterPreview,
   resolveHeaderFooterTokens,
 } from '@/components/tools/toolsUtils';
 import {
+  CompareView,
   CompressModal,
   ConvertExportModal,
   HeaderFooterModal,
   MetadataModal,
+  OcrModal,
   RedactionModal,
   RedactionOverlay,
   SecurityModal,
@@ -236,5 +241,100 @@ describe('T3 Tool Modals', () => {
 
     fireEvent.click(screen.getByText('Print'));
     expect(screen.getByText('Print Document')).toBeTruthy();
+  });
+});
+
+describe('T4 Compare & OCR', () => {
+  beforeEach(async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([595.28, 841.89]);
+    doc.addPage([595.28, 841.89]);
+    const bytes = await doc.save();
+
+    useAppStore.setState({
+      locale: 'en-US',
+      tabs: [
+        {
+          id: 'tab-t4-left',
+          name: 'v1.pdf',
+          filePath: null,
+          bytes,
+          fileSizeBytes: bytes.byteLength,
+          pageCount: 2,
+          geometries: [
+            { pageIndex: 0, width: 595.28, height: 841.89, rotation: 0 },
+            { pageIndex: 1, width: 595.28, height: 841.89, rotation: 0 },
+          ],
+          outlines: [],
+          metadata: { title: 'V1' },
+          encrypted: false,
+          dirty: false,
+          lastModified: Date.now(),
+          revision: 1,
+        },
+        {
+          id: 'tab-t4-right',
+          name: 'v2.pdf',
+          filePath: null,
+          bytes,
+          fileSizeBytes: bytes.byteLength,
+          pageCount: 2,
+          geometries: [
+            { pageIndex: 0, width: 595.28, height: 841.89, rotation: 0 },
+            { pageIndex: 1, width: 595.28, height: 841.89, rotation: 0 },
+          ],
+          outlines: [],
+          metadata: { title: 'V2' },
+          encrypted: false,
+          dirty: false,
+          lastModified: Date.now(),
+          revision: 1,
+        },
+      ],
+      activeTabId: 'tab-t4-left',
+      currentPage: 1,
+    });
+  });
+
+  it('computes pixel-diff heatmap accurately', () => {
+    const left = new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255]);
+    const right = new Uint8ClampedArray([255, 255, 255, 255, 255, 0, 0, 255]);
+    const res = computePixelDiffHeatmap(left, right, 2, 1, 20);
+    expect(res.totalPixels).toBe(2);
+    expect(res.diffPixels).toBe(1);
+    expect(res.diffPercent).toBe(50);
+    expect(res.heatmapData[3]).toBe(0); // identical pixel transparent
+    expect(res.heatmapData[7]).toBeGreaterThan(0); // changed pixel opaque
+  });
+
+  it('computes structured line diffs and formats OCR output', () => {
+    const diff = computeStructuredLineDiff('Line A\nLine B\nLine C', 'Line A\nLine C\nLine D');
+    expect(diff).toEqual([
+      { kind: 'unchanged', text: 'Line A' },
+      { kind: 'removed', text: 'Line B' },
+      { kind: 'unchanged', text: 'Line C' },
+      { kind: 'added', text: 'Line D' },
+    ]);
+
+    const pages = [{ pageIndex: 0, text: 'Hello OCR' }, { pageIndex: 1, text: 'Page two' }];
+    expect(formatOcrOutput(pages, 'txt')).toContain('--- Page 1 ---\nHello OCR');
+    expect(formatOcrOutput(pages, 'md')).toContain('## Page 2\n\nPage two');
+  });
+
+  it('renders CompareView with other open tab picker and toggles', () => {
+    render(createElement(CompareView, { open: true }));
+    expect(screen.getByText('Compare PDFs')).toBeTruthy();
+    expect(screen.getByText('Pick a Second PDF to Compare')).toBeTruthy();
+    expect(screen.getByText('v2.pdf')).toBeTruthy();
+    expect(screen.getByText('Pixel Diff')).toBeTruthy();
+    expect(screen.getByText('Text Diff')).toBeTruthy();
+  });
+
+  it('renders OcrModal with language selector and lazy Run OCR trigger', () => {
+    render(createElement(OcrModal, { open: true }));
+    expect(screen.getByText('OCR Text Recognition')).toBeTruthy();
+    expect(screen.getByText('Run OCR')).toBeTruthy();
+    expect(screen.getByText('Chinese + English (chi_sim+eng)')).toBeTruthy();
+    expect(screen.getByText('Append Searchable Text Layer')).toBeTruthy();
   });
 });

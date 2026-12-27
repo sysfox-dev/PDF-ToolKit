@@ -35,10 +35,12 @@ import {
 } from '@/components/annotations';
 import { EditOverlay, EditToolbar } from '@/components/editor';
 import {
+  CompareView,
   CompressModal,
   ConvertExportModal,
   HeaderFooterModal,
   MetadataModal,
+  OcrModal,
   RedactionModal,
   RedactionOverlay,
   SecurityModal,
@@ -551,6 +553,8 @@ export function App() {
         <SecurityModal open initialTab={activeModal} onClose={closeModal} />
       )}
       {activeModal === 'metadata' && <MetadataModal open onClose={closeModal} />}
+      {activeModal === 'diff' && <CompareView open onClose={closeModal} />}
+      {activeModal === 'ocr' && <OcrModal open onClose={closeModal} />}
       {(activeModal === 'images_to_pdf' ||
         activeModal === 'export_text' ||
         activeModal === 'export_markdown' ||
