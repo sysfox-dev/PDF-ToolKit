@@ -23,6 +23,7 @@ export function PerfHud({
   const locale = useAppStore((s) => s.locale);
   const perf = useAppStore((s) => s.perf);
   const perfHudVisible = useAppStore((s) => s.perfHudVisible);
+  const inspectorOpen = useAppStore((s) => s.inspectorOpen);
   const setPerfHudVisible = useAppStore((s) => s.setPerfHudVisible);
   const resetPerfMetrics = useAppStore((s) => s.resetPerfMetrics);
   const t = useT(locale);
@@ -43,8 +44,9 @@ export function PerfHud({
 
   return (
     <div
-      className={`fixed top-14 right-4 z-30 w-60 overflow-hidden rounded-xl border text-[11px] tabular-nums ${className}`}
+      className={`fixed bottom-10 right-4 z-30 w-60 overflow-hidden rounded-xl border text-[11px] tabular-nums ${className}`}
       style={{
+        right: inspectorOpen ? 'calc(var(--inspector-width) + 16px)' : undefined,
         backgroundColor: 'var(--bg-surface-elevated)',
         borderColor: 'var(--border-default)',
         boxShadow: 'var(--shadow-popover)',

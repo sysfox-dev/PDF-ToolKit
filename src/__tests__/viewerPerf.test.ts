@@ -244,6 +244,8 @@ describe('PerfHud', () => {
     );
 
     const hud = screen.getByTestId('perf-hud');
+    expect(hud.className).toContain('bottom-10');
+    expect(hud.className).not.toContain('top-14');
     expect(hud.textContent).toContain('60');
     expect(hud.textContent).toContain('5 / 500');
     expect(hud.textContent).toContain('24.5 MB');
