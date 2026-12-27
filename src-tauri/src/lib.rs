@@ -24,6 +24,7 @@ pub fn run() {
             commands::insert_blank_page,
             commands::insert_from_pdf,
             commands::crop_pages,
+            commands::optimize_pdf,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDF-Toolkit desktop application");

@@ -2,6 +2,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 
 use crate::pdf::inspect::{self, InspectResult, OutlineNode, PdfMetadata};
+use crate::pdf::optimize::{self, CompressOptions, OptimizeResult};
 use crate::pdf::pages::{self, PageRange, SplitMode};
 
 #[derive(Debug, Clone, Serialize)]
@@ -148,6 +149,26 @@ pub fn insert_from_pdf(
     let source = decode_b64(&source_base64)?;
     let out = pages::insert_from_pdf(&bytes, &source, pages.as_deref(), at_index)?;
     Ok(encode_b64(&out))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizeResponse {
+    pub bytes_base64: String,
+    pub result: OptimizeResult,
+}
+
+#[tauri::command]
+pub fn optimize_pdf(
+    bytes_base64: String,
+    options: CompressOptions,
+) -> Result<OptimizeResponse, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let (out, result) = optimize::optimize_pdf(&bytes, &options)?;
+    Ok(OptimizeResponse {
+        bytes_base64: encode_b64(&out),
+        result,
+    })
 }
 
 #[tauri::command]
