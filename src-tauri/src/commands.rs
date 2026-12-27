@@ -1,6 +1,8 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 
+use crate::pdf::convert::{self, ImagesToPdfOptions, PageText};
+use crate::pdf::diff::{self, DiffResult};
 use crate::pdf::inspect::{self, InspectResult, OutlineNode, PdfMetadata};
 use crate::pdf::optimize::{self, CompressOptions, OptimizeResult};
 use crate::pdf::pages::{self, PageRange, SplitMode};
@@ -267,6 +269,57 @@ pub fn apply_redactions_with_report(
         bytes_base64: encode_b64(&out),
         report,
     })
+}
+
+#[tauri::command]
+pub fn images_to_pdf(images_base64: Vec<String>) -> Result<String, String> {
+    let images: Vec<Vec<u8>> = images_base64
+        .iter()
+        .map(|s| decode_b64(s))
+        .collect::<Result<Vec<_>, String>>()?;
+    let out = convert::images_to_pdf(&images)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn images_to_pdf_with_options(
+    images_base64: Vec<String>,
+    options: ImagesToPdfOptions,
+) -> Result<String, String> {
+    let images: Vec<Vec<u8>> = images_base64
+        .iter()
+        .map(|s| decode_b64(s))
+        .collect::<Result<Vec<_>, String>>()?;
+    let out = convert::images_to_pdf_with_options(&images, &options)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn extract_text(bytes_base64: String, pages: Option<Vec<usize>>) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    convert::extract_text(&bytes, pages.as_deref())
+}
+
+#[tauri::command]
+pub fn extract_markdown(bytes_base64: String, pages: Option<Vec<usize>>) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    convert::extract_markdown(&bytes, pages.as_deref())
+}
+
+#[tauri::command]
+pub fn extract_pages_structured(
+    bytes_base64: String,
+    pages: Option<Vec<usize>>,
+) -> Result<Vec<PageText>, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    convert::extract_pages_structured(&bytes, pages.as_deref())
+}
+
+#[tauri::command]
+pub fn diff_pdfs(left_base64: String, right_base64: String) -> Result<DiffResult, String> {
+    let left = decode_b64(&left_base64)?;
+    let right = decode_b64(&right_base64)?;
+    diff::diff_pdfs(&left, &right)
 }
 
 #[tauri::command]

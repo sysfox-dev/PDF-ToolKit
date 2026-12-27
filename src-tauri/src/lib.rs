@@ -34,6 +34,12 @@ pub fn run() {
             commands::apply_bates,
             commands::apply_redactions,
             commands::apply_redactions_with_report,
+            commands::images_to_pdf,
+            commands::images_to_pdf_with_options,
+            commands::extract_text,
+            commands::extract_markdown,
+            commands::extract_pages_structured,
+            commands::diff_pdfs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDF-Toolkit desktop application");
