@@ -232,6 +232,17 @@ export async function updatePdfMetadata(
   bytes: Uint8Array,
   metadata: PdfMetadata,
 ): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('write_metadata', {
+        bytesBase64: bytesToBase64(bytes),
+        metadata,
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
   if (metadata.title !== undefined) doc.setTitle(metadata.title);
   if (metadata.author !== undefined) doc.setAuthor(metadata.author);
@@ -250,9 +261,67 @@ export async function updatePdfMetadata(
   return doc.save();
 }
 
-export async function getPdfOutlines(_bytes: Uint8Array): Promise<OutlineItem[]> {
-  // Real outline extraction is handled by PDF.js document proxy in viewer-perf
+interface RustOutlineNode {
+  title: string;
+  pageIndex: number;
+  destY?: number;
+  bold?: boolean;
+  italic?: boolean;
+  children: RustOutlineNode[];
+}
+
+function fromRustOutlines(nodes: RustOutlineNode[], prefix = 'outline'): OutlineItem[] {
+  return nodes.map((n, idx) => {
+    const id = `${prefix}-${idx}`;
+    return {
+      id,
+      title: n.title,
+      pageIndex: n.pageIndex,
+      destY: n.destY,
+      bold: n.bold,
+      italic: n.italic,
+      children: fromRustOutlines(n.children ?? [], id),
+    };
+  });
+}
+
+function toRustOutlines(items: OutlineItem[]): RustOutlineNode[] {
+  return items.map((item) => ({
+    title: item.title,
+    pageIndex: item.pageIndex,
+    destY: item.destY,
+    bold: item.bold,
+    italic: item.italic,
+    children: toRustOutlines(item.children ?? []),
+  }));
+}
+
+export async function getPdfOutlines(bytes: Uint8Array): Promise<OutlineItem[]> {
+  if (isTauriEnvironment()) {
+    try {
+      const nodes = await invokeTauri<RustOutlineNode[]>('read_outlines', {
+        bytesBase64: bytesToBase64(bytes),
+      });
+      return fromRustOutlines(nodes);
+    } catch {
+      // Fallback handled by PDF.js document proxy
+    }
+  }
   return [];
+}
+
+export async function writePdfOutlines(
+  bytes: Uint8Array,
+  outlines: OutlineItem[],
+): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    const b64 = await invokeTauri<string>('write_outlines', {
+      bytesBase64: bytesToBase64(bytes),
+      outlines: toRustOutlines(outlines),
+    });
+    return base64ToBytes(b64);
+  }
+  return bytes;
 }
 
 /* ------------------------------------------------------------------ */

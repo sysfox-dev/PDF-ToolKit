@@ -6,7 +6,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .invoke_handler(tauri::generate_handler![commands::ping])
+        .invoke_handler(tauri::generate_handler![
+            commands::ping,
+            commands::inspect_pdf,
+            commands::read_metadata,
+            commands::write_metadata,
+            commands::read_outlines,
+            commands::write_outlines,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running PDF-Toolkit desktop application");
 }
