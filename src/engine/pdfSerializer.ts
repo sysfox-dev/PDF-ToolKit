@@ -908,6 +908,9 @@ function defaultSerializeFormFields(
           if (field.multiline) tf.enableMultiline();
           tf.addToPage(page, { x: pr.x, y: pr.y, width: pr.width, height: pr.height });
         }
+        if (field.fontSize) tf.setFontSize(field.fontSize);
+        if (field.required) tf.enableRequired();
+        if (field.readOnly) tf.enableReadOnly();
         tf.setText(safePdfText(String(field.value ?? '')));
       } else if (field.type === 'checkbox') {
         let cb;
@@ -917,19 +920,48 @@ function defaultSerializeFormFields(
           cb = form.createCheckBox(safeName);
           cb.addToPage(page, { x: pr.x, y: pr.y, width: pr.width, height: pr.height });
         }
+        if (field.required) cb.enableRequired();
+        if (field.readOnly) cb.enableReadOnly();
         if (field.value === true || field.value === 'true') cb.check();
         else cb.uncheck();
+      } else if (field.type === 'radio') {
+        const groupName = safePdfText(field.groupName || field.name) || `radio_${field.id}`;
+        const optLabel = safePdfText(field.options?.[0] || field.name) || 'option';
+        let rg;
+        try {
+          rg = form.getRadioGroup(groupName);
+        } catch {
+          rg = form.createRadioGroup(groupName);
+        }
+        if (!rg.getOptions().includes(optLabel)) {
+          rg.addOptionToPage(optLabel, page, { x: pr.x, y: pr.y, width: pr.width, height: pr.height });
+        }
+        if (field.value === true || field.value === optLabel) {
+          rg.select(optLabel);
+        }
       } else if (field.type === 'dropdown') {
         let dd;
         try {
           dd = form.getDropdown(safeName);
         } catch {
           dd = form.createDropdown(safeName);
-          if (field.options?.length) dd.addOptions(field.options.map(safePdfText).filter(Boolean));
+          if (field.options?.length) dd.setOptions(field.options.map(safePdfText).filter(Boolean));
           dd.addToPage(page, { x: pr.x, y: pr.y, width: pr.width, height: pr.height });
         }
+        if (field.required) dd.enableRequired();
+        if (field.readOnly) dd.enableReadOnly();
         const selected = safePdfText(String(field.value ?? ''));
         if (selected) dd.select(selected);
+      } else if (field.type === 'signature') {
+        page.drawRectangle({
+          x: pr.x,
+          y: pr.y,
+          width: pr.width,
+          height: pr.height,
+          borderColor: rgb(0.15, 0.39, 0.92),
+          borderWidth: 1,
+          borderDashArray: [4, 2],
+        });
       }
     } catch {
       // Skip conflicting field registrations rather than failing the whole export.

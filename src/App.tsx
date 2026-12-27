@@ -33,7 +33,12 @@ import {
   SignatureModal,
   type DisplayMeasurementUnit,
 } from '@/components/annotations';
-import { EditOverlay, EditToolbar } from '@/components/editor';
+import {
+  EditOverlay,
+  EditToolbar,
+  FormDesignerPanel,
+  FormOverlay,
+} from '@/components/editor';
 import {
   CompareView,
   CompressModal,
@@ -127,6 +132,8 @@ export function App() {
   const textEditsByDoc = useAppStore((s) => s.textEditsByDoc);
   const imagesByDoc = useAppStore((s) => s.imagesByDoc);
   const linksByDoc = useAppStore((s) => s.linksByDoc);
+  const formFieldsByDoc = useAppStore((s) => s.formFieldsByDoc);
+  const setInspectorOpen = useAppStore((s) => s.setInspectorOpen);
   const activeModal = useAppStore((s) => s.activeModal);
   const openModal = useAppStore((s) => s.openModal);
   const closeModal = useAppStore((s) => s.closeModal);
@@ -140,6 +147,7 @@ export function App() {
   );
   const [presentationMode, setPresentationMode] = useState(false);
   const [signatureModalOpen, setSignatureModalOpen] = useState(false);
+  const [formDesignerMode, setFormDesignerMode] = useState(false);
   const [measureScaleRatio, setMeasureScaleRatio] = useState(1);
   const [measureUnit, setMeasureUnit] = useState<DisplayMeasurementUnit>('mm');
   const [measureSnapEnabled, setMeasureSnapEnabled] = useState(true);
@@ -247,44 +255,64 @@ export function App() {
     }
   }, [locale, openBytesAsTab, setBusyMessage]);
 
-  const handleSave = useCallback(async () => {
-    if (!activeTab) return;
-    try {
-      const docAnnotations = annotationsByDoc[activeTab.id] ?? [];
-      const docTextEdits = textEditsByDoc[activeTab.id] ?? [];
-      const docImages = imagesByDoc[activeTab.id] ?? [];
-      const docLinks = linksByDoc[activeTab.id] ?? [];
-      const hasOverlays =
-        docAnnotations.length > 0 ||
-        docTextEdits.length > 0 ||
-        docImages.length > 0 ||
-        docLinks.length > 0;
-      const bytesToSave = hasOverlays
-        ? await serializePdfDocument(activeTab.bytes, {
-            annotations: docAnnotations,
-            textEdits: docTextEdits,
-            images: docImages,
-            links: docLinks,
-          })
-        : activeTab.bytes;
-      const savedPath = await savePdfDialog(bytesToSave, activeTab.name, activeTab.filePath);
-      if (savedPath) {
-        markTabDirty(activeTab.id, false);
-        pushToast('success', locale === 'zh-CN' ? `已保存: ${activeTab.name}` : `Saved: ${activeTab.name}`);
-      }
-    } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : String(err));
+  useEffect(() => {
+    if (appMode === 'forms' && activeTab) {
+      setInspectorOpen(true);
     }
-  }, [
-    activeTab,
-    annotationsByDoc,
-    imagesByDoc,
-    linksByDoc,
-    locale,
-    markTabDirty,
-    pushToast,
-    textEditsByDoc,
-  ]);
+  }, [activeTab, appMode, setInspectorOpen]);
+
+  const handleSave = useCallback(
+    async (flattenForms = false) => {
+      if (!activeTab) return;
+      try {
+        const docAnnotations = annotationsByDoc[activeTab.id] ?? [];
+        const docTextEdits = textEditsByDoc[activeTab.id] ?? [];
+        const docImages = imagesByDoc[activeTab.id] ?? [];
+        const docLinks = linksByDoc[activeTab.id] ?? [];
+        const docFormFields = formFieldsByDoc[activeTab.id] ?? [];
+        const hasOverlays =
+          docAnnotations.length > 0 ||
+          docTextEdits.length > 0 ||
+          docImages.length > 0 ||
+          docLinks.length > 0 ||
+          docFormFields.length > 0;
+        const bytesToSave = hasOverlays
+          ? await serializePdfDocument(
+              activeTab.bytes,
+              {
+                annotations: docAnnotations,
+                textEdits: docTextEdits,
+                images: docImages,
+                links: docLinks,
+                formFields: docFormFields,
+              },
+              { flatten: flattenForms },
+            )
+          : activeTab.bytes;
+        const savedPath = await savePdfDialog(bytesToSave, activeTab.name, activeTab.filePath);
+        if (savedPath) {
+          markTabDirty(activeTab.id, false);
+          pushToast(
+            'success',
+            locale === 'zh-CN' ? `已保存: ${activeTab.name}` : `Saved: ${activeTab.name}`,
+          );
+        }
+      } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err));
+      }
+    },
+    [
+      activeTab,
+      annotationsByDoc,
+      formFieldsByDoc,
+      imagesByDoc,
+      linksByDoc,
+      locale,
+      markTabDirty,
+      pushToast,
+      textEditsByDoc,
+    ],
+  );
 
   const handleOpenToolModal = useCallback(
     (modal: ToolModalId) => {
@@ -364,8 +392,8 @@ export function App() {
         onNewBlankPdf={handleNewBlankPdf}
         onOpenDemoPdf={handleOpenDemoPdf}
         onOpenStressTestPdf={handleOpenStressTestPdf}
-        onSave={handleSave}
-        onExport={handleSave}
+        onSave={() => void handleSave(false)}
+        onExport={() => void handleSave(false)}
         onOpenToolModal={handleOpenToolModal}
         onTogglePresentation={() => setPresentationMode((v) => !v)}
         floatingOverlayContent={
@@ -413,14 +441,27 @@ export function App() {
           ) : undefined
         }
         rightInspectorTitle={
-          activeTab && isMeasureTool
+          activeTab && appMode === 'forms'
             ? locale === 'zh-CN'
-              ? '测量工具'
-              : 'Measurements'
-            : undefined
+              ? '表单填写与设计'
+              : 'Forms & Designer'
+            : activeTab && isMeasureTool
+              ? locale === 'zh-CN'
+                ? '测量工具'
+                : 'Measurements'
+              : undefined
         }
         rightInspectorContent={
-          activeTab && isMeasureTool ? (
+          activeTab && appMode === 'forms' ? (
+            <FormDesignerPanel
+              docId={activeTab.id}
+              documentName={activeTab.name}
+              pdfBytes={activeTab.bytes}
+              designerMode={formDesignerMode}
+              onDesignerModeChange={setFormDesignerMode}
+              onSaveForm={(flatten) => void handleSave(flatten)}
+            />
+          ) : activeTab && isMeasureTool ? (
             <MeasurementPanel
               docId={activeTab.id}
               scaleRatio={measureScaleRatio}
@@ -521,6 +562,17 @@ export function App() {
                     height={height}
                     scale={scale}
                     pageCount={activeTab.pageCount}
+                  />
+                )}
+                {appMode === 'forms' && (
+                  <FormOverlay
+                    docId={activeTab.id}
+                    pageIndex={pageNumber - 1}
+                    width={width}
+                    height={height}
+                    scale={scale}
+                    designerMode={formDesignerMode}
+                    onSignatureFieldClick={() => setSignatureModalOpen(true)}
                   />
                 )}
                 <RedactionOverlay
