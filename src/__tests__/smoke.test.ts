@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { PDFDocument } from 'pdf-lib';
 import App from '@/App';
 import { useAppStore } from '@/store/useAppStore';
@@ -35,8 +35,10 @@ describe('PDF-Toolkit scaffold smoke tests', () => {
     expect(parsed.getPageCount()).toBe(10);
   });
 
-  it('renders App shell without errors', () => {
-    render(React.createElement(App));
+  it('renders App shell without errors', async () => {
+    await act(async () => {
+      render(React.createElement(App));
+    });
     expect(screen.getByText('PDF-Toolkit')).toBeTruthy();
     expect(screen.getByText('打开或拖入 PDF 文档')).toBeTruthy();
   });

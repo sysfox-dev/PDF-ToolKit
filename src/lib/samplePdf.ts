@@ -58,9 +58,9 @@ export async function generateSamplePdf(): Promise<Uint8Array> {
 
   // Feature cards (vector shapes)
   const cards = [
-    { title: 'Zero-Copy Viewport', desc: 'Canvas pooling & DPR-aware rendering' },
-    { title: 'Native Rust Engine', desc: 'Fast merge, split, optimize & redact' },
-    { title: 'Rich Annotations', desc: 'Markup, ink, callouts, stamps & measure' },
+    { title: 'Zero-Copy Viewport', lines: ['LRU canvas pooling &', 'DPR-aware rendering'] },
+    { title: 'Native Rust Engine', lines: ['Fast merge, split,', 'optimize & redaction'] },
+    { title: 'Rich Annotations', lines: ['Markup, ink, callouts,', 'stamps & measurement'] },
   ];
   cards.forEach((card, idx) => {
     const cx = 48 + idx * 172;
@@ -75,8 +75,16 @@ export async function generateSamplePdf(): Promise<Uint8Array> {
       borderWidth: 1,
     });
     p1.drawRectangle({ x: cx, y: cy + 64, width: 156, height: 4, color: accent });
-    p1.drawText(card.title, { x: cx + 10, y: cy + 42, size: 10.5, font: fontBold, color: ink });
-    p1.drawText(card.desc, { x: cx + 10, y: cy + 22, size: 8.5, font: fontRegular, color: muted });
+    p1.drawText(card.title, { x: cx + 10, y: cy + 44, size: 10.5, font: fontBold, color: ink });
+    card.lines.forEach((line, li) => {
+      p1.drawText(line, {
+        x: cx + 10,
+        y: cy + 28 - li * 11,
+        size: 8.5,
+        font: fontRegular,
+        color: muted,
+      });
+    });
   });
 
   // Architecture Table
