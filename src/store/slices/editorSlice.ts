@@ -76,6 +76,7 @@ export const createEditorSlice: StoreSlice<EditorSlice> = (set) => ({
         [docId]: (state.textEditsByDoc[docId] ?? []).filter((item) => item.id !== id),
       },
       selectedEditorItemId: state.selectedEditorItemId === id ? null : state.selectedEditorItemId,
+      tabs: state.tabs.map((t) => (t.id === docId ? { ...t, dirty: true } : t)),
     })),
 
   addImageInsert: (docId, item) =>
@@ -106,6 +107,7 @@ export const createEditorSlice: StoreSlice<EditorSlice> = (set) => ({
         [docId]: (state.imagesByDoc[docId] ?? []).filter((item) => item.id !== id),
       },
       selectedEditorItemId: state.selectedEditorItemId === id ? null : state.selectedEditorItemId,
+      tabs: state.tabs.map((t) => (t.id === docId ? { ...t, dirty: true } : t)),
     })),
 
   addLink: (docId, item) =>
@@ -136,6 +138,7 @@ export const createEditorSlice: StoreSlice<EditorSlice> = (set) => ({
         [docId]: (state.linksByDoc[docId] ?? []).filter((item) => item.id !== id),
       },
       selectedEditorItemId: state.selectedEditorItemId === id ? null : state.selectedEditorItemId,
+      tabs: state.tabs.map((t) => (t.id === docId ? { ...t, dirty: true } : t)),
     })),
 
   setFormFields: (docId, fields) =>

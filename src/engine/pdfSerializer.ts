@@ -699,6 +699,50 @@ async function serializeAnnotationOnPage(
   }
 }
 
+async function resolveTextEditFont(
+  doc: PDFDocument,
+  family: string,
+  bold?: boolean,
+  italic?: boolean,
+  cache?: Map<string, PDFFont>,
+): Promise<PDFFont> {
+  const lower = (family || 'helvetica').toLowerCase();
+  let enumName: StandardFonts;
+  if (lower.includes('times') || lower.includes('serif')) {
+    enumName =
+      bold && italic
+        ? StandardFonts.TimesRomanBoldItalic
+        : bold
+          ? StandardFonts.TimesRomanBold
+          : italic
+            ? StandardFonts.TimesRomanItalic
+            : StandardFonts.TimesRoman;
+  } else if (lower.includes('courier') || lower.includes('mono')) {
+    enumName =
+      bold && italic
+        ? StandardFonts.CourierBoldOblique
+        : bold
+          ? StandardFonts.CourierBold
+          : italic
+            ? StandardFonts.CourierOblique
+            : StandardFonts.Courier;
+  } else {
+    enumName =
+      bold && italic
+        ? StandardFonts.HelveticaBoldOblique
+        : bold
+          ? StandardFonts.HelveticaBold
+          : italic
+            ? StandardFonts.HelveticaOblique
+            : StandardFonts.Helvetica;
+  }
+  const existing = cache?.get(enumName);
+  if (existing) return existing;
+  const embedded = await doc.embedFont(enumName);
+  cache?.set(enumName, embedded);
+  return embedded;
+}
+
 async function defaultSerializeTextEdits(
   doc: PDFDocument,
   items: TextEditItem[],
@@ -706,6 +750,11 @@ async function defaultSerializeTextEdits(
   fontBold: PDFFont,
 ): Promise<void> {
   const pages = doc.getPages();
+  const fontCache = new Map<string, PDFFont>([
+    [StandardFonts.Helvetica, fontRegular],
+    [StandardFonts.HelveticaBold, fontBold],
+  ]);
+
   for (const item of items) {
     const page = pages[item.pageIndex];
     if (!page) continue;
@@ -720,7 +769,7 @@ async function defaultSerializeTextEdits(
         color: hexToRgb(item.backgroundColor, rgb(1, 1, 1)),
       });
     }
-    const font = item.bold ? fontBold : fontRegular;
+    const font = await resolveTextEditFont(doc, item.fontFamily, item.bold, item.italic, fontCache);
     const size = Math.max(6, item.fontSize || 12);
     const text = safePdfText(item.text);
     if (!text) continue;
@@ -748,14 +797,32 @@ async function defaultSerializeImages(doc: PDFDocument, items: ImageInsertItem[]
     if (!img) continue;
     const { width, height } = page.getSize();
     const pr = normToPdfRect(item.rect, width, height);
-    page.drawImage(img, {
-      x: pr.x,
-      y: pr.y,
-      width: pr.width,
-      height: pr.height,
-      opacity: clampOpacity(item.opacity, 1),
-      rotate: item.rotation ? degrees(-item.rotation) : undefined,
-    });
+    const rotDeg = item.rotation ?? 0;
+    if (rotDeg === 0) {
+      page.drawImage(img, {
+        x: pr.x,
+        y: pr.y,
+        width: pr.width,
+        height: pr.height,
+        opacity: clampOpacity(item.opacity, 1),
+      });
+    } else {
+      const rad = (-rotDeg * Math.PI) / 180;
+      const cx = pr.x + pr.width / 2;
+      const cy = pr.y + pr.height / 2;
+      const dx = -pr.width / 2;
+      const dy = -pr.height / 2;
+      const rx = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
+      const ry = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
+      page.drawImage(img, {
+        x: rx,
+        y: ry,
+        width: pr.width,
+        height: pr.height,
+        opacity: clampOpacity(item.opacity, 1),
+        rotate: degrees(-rotDeg),
+      });
+    }
   }
 }
 

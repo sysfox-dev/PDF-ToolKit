@@ -33,6 +33,7 @@ import {
   SignatureModal,
   type DisplayMeasurementUnit,
 } from '@/components/annotations';
+import { EditOverlay, EditToolbar } from '@/components/editor';
 import {
   CompressModal,
   ConvertExportModal,
@@ -121,6 +122,9 @@ export function App() {
   const markTabDirty = useAppStore((s) => s.markTabDirty);
   const jumpToPage = useAppStore((s) => s.jumpToPage);
   const annotationsByDoc = useAppStore((s) => s.annotationsByDoc);
+  const textEditsByDoc = useAppStore((s) => s.textEditsByDoc);
+  const imagesByDoc = useAppStore((s) => s.imagesByDoc);
+  const linksByDoc = useAppStore((s) => s.linksByDoc);
   const activeModal = useAppStore((s) => s.activeModal);
   const openModal = useAppStore((s) => s.openModal);
   const closeModal = useAppStore((s) => s.closeModal);
@@ -245,10 +249,22 @@ export function App() {
     if (!activeTab) return;
     try {
       const docAnnotations = annotationsByDoc[activeTab.id] ?? [];
-      const bytesToSave =
-        docAnnotations.length > 0
-          ? await serializePdfDocument(activeTab.bytes, { annotations: docAnnotations })
-          : activeTab.bytes;
+      const docTextEdits = textEditsByDoc[activeTab.id] ?? [];
+      const docImages = imagesByDoc[activeTab.id] ?? [];
+      const docLinks = linksByDoc[activeTab.id] ?? [];
+      const hasOverlays =
+        docAnnotations.length > 0 ||
+        docTextEdits.length > 0 ||
+        docImages.length > 0 ||
+        docLinks.length > 0;
+      const bytesToSave = hasOverlays
+        ? await serializePdfDocument(activeTab.bytes, {
+            annotations: docAnnotations,
+            textEdits: docTextEdits,
+            images: docImages,
+            links: docLinks,
+          })
+        : activeTab.bytes;
       const savedPath = await savePdfDialog(bytesToSave, activeTab.name, activeTab.filePath);
       if (savedPath) {
         markTabDirty(activeTab.id, false);
@@ -257,7 +273,16 @@ export function App() {
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : String(err));
     }
-  }, [activeTab, annotationsByDoc, locale, markTabDirty, pushToast]);
+  }, [
+    activeTab,
+    annotationsByDoc,
+    imagesByDoc,
+    linksByDoc,
+    locale,
+    markTabDirty,
+    pushToast,
+    textEditsByDoc,
+  ]);
 
   const handleOpenToolModal = useCallback(
     (modal: ToolModalId) => {
@@ -381,6 +406,8 @@ export function App() {
               docId={activeTab.id}
               onOpenSignature={() => setSignatureModalOpen(true)}
             />
+          ) : activeTab && appMode === 'edit' ? (
+            <EditToolbar docId={activeTab.id} pageCount={activeTab.pageCount} />
           ) : undefined
         }
         rightInspectorTitle={
@@ -484,6 +511,16 @@ export function App() {
                   unit={measureUnit}
                   snapEnabled={measureSnapEnabled}
                 />
+                {appMode === 'edit' && (
+                  <EditOverlay
+                    docId={activeTab.id}
+                    pageIndex={pageNumber - 1}
+                    width={width}
+                    height={height}
+                    scale={scale}
+                    pageCount={activeTab.pageCount}
+                  />
+                )}
                 <RedactionOverlay
                   docId={activeTab.id}
                   pageIndex={pageNumber - 1}
