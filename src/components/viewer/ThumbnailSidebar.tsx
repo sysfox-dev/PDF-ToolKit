@@ -64,7 +64,22 @@ function ThumbnailItem({
   const scale = thumbW / Math.max(1, baseW);
 
   useEffect(() => {
-    if (!pdfDoc) return;
+    const clearCanvas = () => {
+      const target = canvasRef.current;
+      if (!target) return;
+      target.width = 1;
+      target.height = 1;
+      const ctx = target.getContext('2d', { alpha: false });
+      if (!ctx) return;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 1, 1);
+    };
+
+    if (!pdfDoc) {
+      clearCanvas();
+      return;
+    }
+
     let cancelled = false;
     const key = buildRenderCacheKey({
       docId: tab.id,
@@ -78,7 +93,7 @@ function ThumbnailItem({
 
     const paint = (source: HTMLCanvasElement) => {
       const target = canvasRef.current;
-      if (!target) return;
+      if (!target || source.width <= 0 || source.height <= 0) return;
       target.width = source.width;
       target.height = source.height;
       const ctx = target.getContext('2d', { alpha: false });
@@ -90,6 +105,9 @@ function ThumbnailItem({
       paint(cached);
       return;
     }
+
+    // Clear previous pixels before rendering a new thumbnail
+    clearCanvas();
 
     engine
       .enqueue({
@@ -211,6 +229,14 @@ export function ThumbnailSidebar({
     return () => obs.disconnect();
   }, []);
 
+  // Reset thumbnail scroll when switching documents
+  useEffect(() => {
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+    setScrollTop(0);
+  }, [tab.id]);
+
   // Keep active page thumbnail visible when jumping
   useEffect(() => {
     const el = containerRef.current;
@@ -265,7 +291,7 @@ export function ThumbnailSidebar({
       <div className="relative w-full" style={{ height: totalHeight }}>
         {visibleIndices.map((idx) => (
           <div
-            key={idx}
+            key={`${tab.id}-${tab.revision}-${idx}`}
             className="absolute right-0 left-0"
             style={{ top: idx * THUMB_ITEM_HEIGHT }}
           >

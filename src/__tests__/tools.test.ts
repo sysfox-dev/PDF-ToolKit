@@ -1,5 +1,5 @@
-import { describe, expect, it, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { createElement } from 'react';
 import { PDFDocument } from 'pdf-lib';
 import {
@@ -24,6 +24,8 @@ import {
   SecurityModal,
   WatermarkModal,
 } from '@/components/tools';
+import { buildCompareLineEntries } from '@/components/tools/CompareView';
+import { AppShell } from '@/components/shell/AppShell';
 import * as tauriBridge from '@/lib/tauri-bridge';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -367,5 +369,170 @@ describe('T4 Compare & OCR', () => {
     expect(screen.getByText('Run OCR')).toBeTruthy();
     expect(screen.getByText('Chinese + English (chi_sim+eng)')).toBeTruthy();
     expect(screen.getByText('Append Searchable Text Layer')).toBeTruthy();
+  });
+
+  it('preserves diff_pdfs removed (−) and added (+) signs without re-diffing', () => {
+    const entries = buildCompareLineEntries({
+      removedLines: ['Old header', 'Moved line'],
+      addedLines: ['REDACTED', 'QA-HDR 2026-12-27', 'TEST WATERMARK', '1 / 4 QA-000001', 'Moved line'],
+    });
+    expect(entries).toEqual([
+      { kind: 'removed', text: 'Old header' },
+      { kind: 'removed', text: 'Moved line' },
+      { kind: 'added', text: 'REDACTED' },
+      { kind: 'added', text: 'QA-HDR 2026-12-27' },
+      { kind: 'added', text: 'TEST WATERMARK' },
+      { kind: 'added', text: '1 / 4 QA-000001' },
+      { kind: 'added', text: 'Moved line' },
+    ]);
+  });
+
+  it('renders unambiguous Baseline/Compared labels and Swap button in CompareView', async () => {
+    vi.spyOn(tauriBridge, 'diffPdfs').mockResolvedValue({
+      leftPageCount: 2,
+      rightPageCount: 2,
+      changedPages: 1,
+      pages: [
+        {
+          pageIndex: 0,
+          status: 'modified',
+          removedLines: ['OLD LINE'],
+          addedLines: ['TEST WATERMARK'],
+        },
+        { pageIndex: 1, status: 'identical', removedLines: [], addedLines: [] },
+      ],
+    });
+    render(createElement(CompareView, { open: true }));
+    fireEvent.click(screen.getByText('v2.pdf'));
+    await waitFor(() => {
+      expect(screen.getByText(/TEST WATERMARK/)).toBeTruthy();
+    });
+    expect(screen.getByText(/Baseline \(Original \/ −\): v1\.pdf/)).toBeTruthy();
+    expect(screen.getByText(/Compared \(New \/ \+\): v2\.pdf/)).toBeTruthy();
+    expect(screen.getByText('OLD LINE').closest('[data-diff-kind]')?.getAttribute('data-diff-kind')).toBe('removed');
+    expect(screen.getByText('TEST WATERMARK').closest('[data-diff-kind]')?.getAttribute('data-diff-kind')).toBe('added');
+    expect(screen.getByTestId('compare-swap-btn')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('compare-swap-btn'));
+    await waitFor(() => {
+      expect(screen.getByText(/Baseline \(Original \/ −\): v2\.pdf/)).toBeTruthy();
+    });
+    expect(screen.getByText(/Compared \(New \/ \+\): v1\.pdf/)).toBeTruthy();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('Batch 2 SecurityModal & Shell polish', () => {
+  beforeEach(async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([595.28, 841.89]);
+    const bytes = await doc.save();
+
+    useAppStore.setState({
+      locale: 'en-US',
+      appMode: 'view',
+      activeTool: 'select',
+      inspectorOpen: false,
+      commandPaletteOpen: false,
+      toasts: [],
+      tabs: [
+        {
+          id: 'tab-sec-sync',
+          name: 'secret.pdf',
+          filePath: null,
+          bytes,
+          fileSizeBytes: bytes.byteLength,
+          pageCount: 1,
+          geometries: [{ pageIndex: 0, width: 595.28, height: 841.89, rotation: 0 }],
+          outlines: [],
+          metadata: { title: 'Secret' },
+          encrypted: false,
+          dirty: false,
+          lastModified: Date.now(),
+          revision: 1,
+        },
+      ],
+      activeTabId: 'tab-sec-sync',
+      currentPage: 1,
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('syncs tab.encrypted to true on encrypt and false on decrypt', async () => {
+    const fakeBytes = new Uint8Array([37, 80, 68, 70]);
+    const encSpy = vi.spyOn(tauriBridge, 'encryptPdf').mockResolvedValueOnce(fakeBytes);
+    const decSpy = vi.spyOn(tauriBridge, 'decryptPdf').mockResolvedValueOnce(fakeBytes);
+
+    const { rerender } = render(createElement(SecurityModal, { open: true, initialTab: 'encrypt' }));
+    const userInput = screen.getByPlaceholderText('Optional — required to open');
+    fireEvent.change(userInput, { target: { value: 'pw123' } });
+    fireEvent.change(screen.getByLabelText('Confirm Open Password'), { target: { value: 'pw123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt PDF' }));
+
+    await waitFor(() => {
+      expect(encSpy).toHaveBeenCalledTimes(1);
+      expect(useAppStore.getState().tabs[0]?.encrypted).toBe(true);
+    });
+
+    rerender(createElement(SecurityModal, { open: true, initialTab: 'decrypt' }));
+    fireEvent.change(screen.getByLabelText('PDF Password'), { target: { value: 'pw123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock PDF' }));
+
+    await waitFor(() => {
+      expect(decSpy).toHaveBeenCalledTimes(1);
+      expect(useAppStore.getState().tabs[0]?.encrypted).toBe(false);
+    });
+  });
+
+  it('caps toasts at 3 and auto-dismisses info (4s) vs error (7s)', () => {
+    vi.useFakeTimers();
+    const store = useAppStore.getState();
+    store.pushToast('info', 'T1');
+    store.pushToast('info', 'T2');
+    store.pushToast('info', 'T3');
+    store.pushToast('info', 'T4');
+    store.pushToast('error', 'E5');
+
+    expect(useAppStore.getState().toasts.map((t) => t.message)).toEqual(['T3', 'T4', 'E5']);
+
+    render(createElement(AppShell, null, createElement('div', null, 'body')));
+
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(useAppStore.getState().toasts.map((t) => t.message)).toEqual(['E5']);
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(useAppStore.getState().toasts).toEqual([]);
+  });
+
+  it('pins the + open button outside the scrollable tablist and exposes measurement commands', () => {
+    render(
+      createElement(
+        AppShell,
+        { onOpenFile: () => {} },
+        createElement('div', null, 'body'),
+      ),
+    );
+    const tablist = screen.getByRole('tablist', { name: 'Open documents' });
+    const newTabBtn = screen.getByTestId('new-tab-btn');
+    expect(tablist.contains(newTabBtn)).toBe(false);
+
+    // Open CommandPalette and activate Measure Distance
+    fireEvent.click(screen.getByTestId('palette-trigger-btn'));
+    expect(screen.getByText('Measure Distance')).toBeTruthy();
+    expect(screen.getByText('Measure Perimeter')).toBeTruthy();
+    expect(screen.getByText('Measure Area')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Measure Area'));
+    expect(useAppStore.getState().appMode).toBe('annotate');
+    expect(useAppStore.getState().activeTool).toBe('measure_area');
+    expect(useAppStore.getState().inspectorOpen).toBe(true);
   });
 });

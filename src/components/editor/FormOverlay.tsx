@@ -53,6 +53,7 @@ export const FormOverlay: React.FC<FormOverlayProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
 
   const locale = useAppStore((s) => s.locale);
   const appMode = useAppStore((s) => s.appMode);
@@ -336,27 +337,42 @@ export const FormOverlay: React.FC<FormOverlayProps> = ({
 
         if (field.type === 'text') {
           const textVal = String(field.value ?? '');
+          const isFocused = focusedId === field.id;
+          const isReadOnly = Boolean(field.readOnly);
+          const inputSurfaceStyle: React.CSSProperties = {
+            ...commonStyle,
+            fontSize,
+            border: isReadOnly
+              ? '1px solid #cbd5e1'
+              : isFocused
+                ? '1.5px solid #2563eb'
+                : '1px solid #60a5fa',
+            background: isReadOnly ? '#f3f4f6' : isFocused ? '#ffffff' : '#f0f7ff',
+            color: isReadOnly ? '#475569' : '#111827',
+            boxShadow: isFocused && !isReadOnly ? '0 0 0 2px rgba(37, 99, 235, 0.22)' : 'none',
+            borderRadius: 2,
+            outline: 'none',
+          };
           return field.multiline ? (
             <textarea
               key={field.id}
               data-form-ui="true"
               aria-label={field.name}
               value={textVal}
-              readOnly={field.readOnly}
+              readOnly={isReadOnly}
               required={field.required}
               placeholder={field.placeholder}
-              onFocus={() => selectEditorItem(field.id)}
+              onFocus={() => {
+                setFocusedId(field.id);
+                selectEditorItem(field.id);
+              }}
+              onBlur={() => setFocusedId((cur) => (cur === field.id ? null : cur))}
               onChange={(e) => updateFormField(docId, field.id, { value: e.target.value })}
               style={{
-                ...commonStyle,
-                fontSize,
-                padding: '2px 5px',
-                border: '1px solid rgba(37, 99, 235, 0.45)',
-                background: 'rgba(239, 246, 255, 0.72)',
-                color: '#111827',
-                borderRadius: 2,
+                ...inputSurfaceStyle,
+                padding: '3px 5px',
+                lineHeight: 1.35,
                 resize: 'none',
-                outline: 'none',
               }}
             />
           ) : (
@@ -366,86 +382,147 @@ export const FormOverlay: React.FC<FormOverlayProps> = ({
               type="text"
               aria-label={field.name}
               value={textVal}
-              readOnly={field.readOnly}
+              readOnly={isReadOnly}
               required={field.required}
               placeholder={field.placeholder}
-              onFocus={() => selectEditorItem(field.id)}
+              onFocus={() => {
+                setFocusedId(field.id);
+                selectEditorItem(field.id);
+              }}
+              onBlur={() => setFocusedId((cur) => (cur === field.id ? null : cur))}
               onChange={(e) => updateFormField(docId, field.id, { value: e.target.value })}
               style={{
-                ...commonStyle,
-                fontSize,
+                ...inputSurfaceStyle,
                 padding: '0 5px',
-                border: '1px solid rgba(37, 99, 235, 0.45)',
-                background: 'rgba(239, 246, 255, 0.72)',
-                color: '#111827',
-                borderRadius: 2,
-                outline: 'none',
               }}
             />
           );
         }
 
         if (field.type === 'checkbox') {
+          const isFocused = focusedId === field.id;
+          const isReadOnly = Boolean(field.readOnly);
           return (
             <div
               key={field.id}
               data-form-ui="true"
-              style={{ ...commonStyle, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              style={{
+                ...commonStyle,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: isReadOnly ? '#f3f4f6' : '#ffffff',
+                border: isReadOnly
+                  ? '1px solid #cbd5e1'
+                  : isFocused
+                    ? '1.5px solid #2563eb'
+                    : '1px solid #60a5fa',
+                boxShadow: isFocused && !isReadOnly ? '0 0 0 2px rgba(37, 99, 235, 0.22)' : 'none',
+                borderRadius: 2,
+              }}
             >
               <input
                 type="checkbox"
                 aria-label={field.name}
                 checked={field.value === true || field.value === 'true'}
-                disabled={field.readOnly}
+                disabled={isReadOnly}
+                onFocus={() => {
+                  setFocusedId(field.id);
+                  selectEditorItem(field.id);
+                }}
+                onBlur={() => setFocusedId((cur) => (cur === field.id ? null : cur))}
                 onChange={(e) => {
                   selectEditorItem(field.id);
                   updateFormField(docId, field.id, { value: e.target.checked });
                 }}
-                style={{ width: '90%', height: '90%', accentColor: 'var(--accent)', cursor: 'pointer', margin: 0 }}
+                style={{
+                  width: '88%',
+                  height: '88%',
+                  accentColor: 'var(--accent)',
+                  cursor: isReadOnly ? 'not-allowed' : 'pointer',
+                  margin: 0,
+                }}
               />
             </div>
           );
         }
 
         if (field.type === 'radio') {
+          const isFocused = focusedId === field.id;
+          const isReadOnly = Boolean(field.readOnly);
           return (
             <div
               key={field.id}
               data-form-ui="true"
-              style={{ ...commonStyle, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              style={{
+                ...commonStyle,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: isReadOnly ? '#f3f4f6' : '#ffffff',
+                border: isReadOnly
+                  ? '1px solid #cbd5e1'
+                  : isFocused
+                    ? '1.5px solid #2563eb'
+                    : '1px solid #60a5fa',
+                boxShadow: isFocused && !isReadOnly ? '0 0 0 2px rgba(37, 99, 235, 0.22)' : 'none',
+                borderRadius: '50%',
+              }}
             >
               <input
                 type="radio"
                 name={field.groupName ?? field.name}
                 aria-label={field.name}
                 checked={field.value === true}
-                disabled={field.readOnly}
+                disabled={isReadOnly}
+                onFocus={() => {
+                  setFocusedId(field.id);
+                  selectEditorItem(field.id);
+                }}
+                onBlur={() => setFocusedId((cur) => (cur === field.id ? null : cur))}
                 onChange={() => {
                   selectEditorItem(field.id);
                   handleRadioSelect(field);
                 }}
-                style={{ width: '90%', height: '90%', accentColor: 'var(--accent)', cursor: 'pointer', margin: 0 }}
+                style={{
+                  width: '88%',
+                  height: '88%',
+                  accentColor: 'var(--accent)',
+                  cursor: isReadOnly ? 'not-allowed' : 'pointer',
+                  margin: 0,
+                }}
               />
             </div>
           );
         }
 
         if (field.type === 'dropdown') {
+          const isFocused = focusedId === field.id;
+          const isReadOnly = Boolean(field.readOnly);
           return (
             <select
               key={field.id}
               data-form-ui="true"
               aria-label={field.name}
               value={String(field.value ?? '')}
-              disabled={field.readOnly}
-              onFocus={() => selectEditorItem(field.id)}
+              disabled={isReadOnly}
+              onFocus={() => {
+                setFocusedId(field.id);
+                selectEditorItem(field.id);
+              }}
+              onBlur={() => setFocusedId((cur) => (cur === field.id ? null : cur))}
               onChange={(e) => updateFormField(docId, field.id, { value: e.target.value })}
               style={{
                 ...commonStyle,
                 fontSize,
-                border: '1px solid rgba(37, 99, 235, 0.45)',
-                background: 'rgba(239, 246, 255, 0.85)',
-                color: '#111827',
+                border: isReadOnly
+                  ? '1px solid #cbd5e1'
+                  : isFocused
+                    ? '1.5px solid #2563eb'
+                    : '1px solid #60a5fa',
+                background: isReadOnly ? '#f3f4f6' : isFocused ? '#ffffff' : '#f0f7ff',
+                color: isReadOnly ? '#475569' : '#111827',
+                boxShadow: isFocused && !isReadOnly ? '0 0 0 2px rgba(37, 99, 235, 0.22)' : 'none',
                 borderRadius: 2,
                 padding: '0 4px',
                 outline: 'none',
@@ -462,20 +539,26 @@ export const FormOverlay: React.FC<FormOverlayProps> = ({
         }
 
         if (field.type === 'signature') {
+          const isFocused = focusedId === field.id;
+          const isReadOnly = Boolean(field.readOnly);
           return (
             <button
               key={field.id}
               type="button"
               data-form-ui="true"
+              disabled={isReadOnly}
+              onFocus={() => setFocusedId(field.id)}
+              onBlur={() => setFocusedId((cur) => (cur === field.id ? null : cur))}
               onClick={() => {
                 selectEditorItem(field.id);
                 onSignatureFieldClick?.(field);
               }}
               style={{
                 ...commonStyle,
-                border: '1.5px dashed #2563EB',
-                background: 'rgba(239, 246, 255, 0.6)',
-                color: '#1D4ED8',
+                border: isReadOnly ? '1.5px dashed #94a3b8' : '1.5px dashed #2563eb',
+                background: isReadOnly ? '#f3f4f6' : '#f0f7ff',
+                color: isReadOnly ? '#475569' : '#1d4ed8',
+                boxShadow: isFocused && !isReadOnly ? '0 0 0 2px rgba(37, 99, 235, 0.22)' : 'none',
                 fontSize: 11,
                 fontWeight: 600,
                 display: 'flex',
@@ -483,7 +566,7 @@ export const FormOverlay: React.FC<FormOverlayProps> = ({
                 justifyContent: 'center',
                 gap: 5,
                 borderRadius: 3,
-                cursor: 'pointer',
+                cursor: isReadOnly ? 'not-allowed' : 'pointer',
               }}
             >
               <PenTool size={12} />

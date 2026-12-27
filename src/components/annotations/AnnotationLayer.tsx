@@ -390,7 +390,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         pageIndex,
         author,
         color: toolStyle.color,
-        opacity: toolStyle.highlighterMode ? 0.35 : Math.max(0.25, toolStyle.opacity),
+        opacity: toolStyle.highlighterMode
+          ? Math.max(0.2, Math.min(toolStyle.opacity, 0.5))
+          : Math.max(0.25, toolStyle.opacity),
         strokeWidth: toolStyle.highlighterMode
           ? Math.max(10, toolStyle.strokeWidth * 4)
           : toolStyle.strokeWidth,
@@ -440,7 +442,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           pageIndex,
           author,
           color: toolStyle.color,
-          opacity: activeTool === 'highlight' ? Math.min(toolStyle.opacity, 0.5) : 0.95,
+          opacity:
+            activeTool === 'highlight'
+              ? Math.max(0.2, Math.min(toolStyle.opacity, 0.5))
+              : Math.max(0.25, toolStyle.opacity),
           rects: [rect],
           createdAt: now,
           updatedAt: now,
@@ -641,12 +646,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       return (
                         <rect
                           key={idx}
+                          data-annot-type="highlight"
                           x={rx}
                           y={ry}
                           width={rw}
                           height={rh}
                           fill={annot.color}
-                          fillOpacity={Math.min(annot.opacity, 0.5)}
+                          fillOpacity={Math.max(0.2, Math.min(annot.opacity, 0.5))}
                           style={{ mixBlendMode: 'multiply' }}
                           rx={2}
                         />
@@ -823,7 +829,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               (toolStyle.highlighterMode ? Math.max(10, toolStyle.strokeWidth * 4) : toolStyle.strokeWidth) *
               Math.max(0.8, scale)
             }
-            strokeOpacity={toolStyle.highlighterMode ? 0.35 : Math.max(0.25, toolStyle.opacity)}
+            strokeOpacity={
+              toolStyle.highlighterMode
+                ? Math.max(0.2, Math.min(toolStyle.opacity, 0.5))
+                : Math.max(0.25, toolStyle.opacity)
+            }
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -836,7 +846,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             y2={drag.current.y * height}
             stroke={toolStyle.color}
             strokeWidth={toolStyle.strokeWidth * Math.max(0.8, scale)}
-            strokeOpacity={0.8}
+            strokeOpacity={Math.max(0.3, toolStyle.opacity)}
             strokeDasharray="5 3"
             markerEnd={activeTool === 'arrow' ? `url(#${arrowMarkerId}-preview)` : undefined}
           />
@@ -852,22 +862,34 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 ry={(r.height * height) / 2}
                 fill="none"
                 stroke={toolStyle.color}
-                strokeWidth={toolStyle.strokeWidth}
+                strokeWidth={toolStyle.strokeWidth * Math.max(0.8, scale)}
+                strokeOpacity={Math.max(0.3, toolStyle.opacity)}
                 strokeDasharray="5 3"
               />
             );
           }
+          const isHighlightPreview = activeTool === 'highlight';
           return (
             <rect
+              data-annot-preview={isHighlightPreview ? 'highlight' : activeTool}
               x={r.x * width}
               y={r.y * height}
               width={r.width * width}
               height={r.height * height}
               fill={TEXT_MARKUP_TOOLS.has(activeTool) ? toolStyle.color : 'none'}
-              fillOpacity={activeTool === 'highlight' ? 0.3 : 0.08}
+              fillOpacity={
+                isHighlightPreview
+                  ? Math.max(0.3, Math.min(toolStyle.opacity, 0.5))
+                  : TEXT_MARKUP_TOOLS.has(activeTool)
+                    ? 0.12
+                    : 0
+              }
               stroke={toolStyle.color}
-              strokeWidth={1.5}
+              strokeWidth={isHighlightPreview ? 1.5 : toolStyle.strokeWidth * Math.max(0.8, scale)}
+              strokeOpacity={isHighlightPreview ? 0.9 : Math.max(0.3, toolStyle.opacity)}
               strokeDasharray="5 3"
+              rx={isHighlightPreview ? 2 : 0}
+              style={isHighlightPreview ? { mixBlendMode: 'multiply' } : undefined}
             />
           );
         })()}

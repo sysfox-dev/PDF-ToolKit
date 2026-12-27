@@ -62,7 +62,7 @@ export const createUiSlice: StoreSlice<UiSlice> = (set) => ({
   pushToast: (kind, message) =>
     set((state) => {
       const id = `toast-${toastSeq++}`;
-      return { toasts: [...state.toasts.slice(-4), { id, kind, message }] };
+      return { toasts: [...state.toasts.slice(-2), { id, kind, message }] };
     }),
   dismissToast: (id) =>
     set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),

@@ -13,7 +13,6 @@ import { useT } from '@/i18n';
 import {
   PdfRenderEngine,
   RENDER_PRIORITY,
-  RenderCancelledError,
   buildRenderCacheKey,
   clampDevicePixelRatio,
   openPdfjsProxy,
@@ -96,7 +95,17 @@ function VirtualPageCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [rendering, setRendering] = useState(false);
   const [pdfPage, setPdfPage] = useState<PDFPageProxy | null>(null);
+  const [renderedMeta, setRenderedMeta] = useState<{
+    docKey: string;
+    rotation: PageRotation;
+    key: string;
+  } | null>(null);
   const dpr = clampDevicePixelRatio();
+  const docKey = `${docId}:${revision}:${slot.pageNumber}`;
+  const hasMatchingRotation =
+    renderedMeta !== null &&
+    renderedMeta.docKey === docKey &&
+    renderedMeta.rotation === slot.rotation;
 
   useEffect(() => {
     let cancelled = false;
@@ -110,9 +119,20 @@ function VirtualPageCanvas({
       kind: 'page',
     });
 
-    const paintFromSurface = (source: HTMLCanvasElement) => {
+    const clearCanvas = () => {
       const target = canvasRef.current;
       if (!target) return;
+      target.width = 1;
+      target.height = 1;
+      const ctx = target.getContext('2d', { alpha: false });
+      if (!ctx) return;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 1, 1);
+    };
+
+    const paintFromSurface = (source: HTMLCanvasElement) => {
+      const target = canvasRef.current;
+      if (!target || source.width <= 0 || source.height <= 0) return;
       if (target.width !== source.width || target.height !== source.height) {
         target.width = source.width;
         target.height = source.height;
@@ -125,8 +145,15 @@ function VirtualPageCanvas({
     const cached = engine.getCached(key);
     if (cached) {
       paintFromSurface(cached);
+      setRenderedMeta({ docKey, rotation: slot.rotation, key });
       setRendering(false);
     } else {
+      // Immediately clear stale bitmap when rotating or switching document/page so
+      // old portrait pixels never CSS-stretch inside swapped landscape dimensions.
+      clearCanvas();
+      setRenderedMeta((prev) =>
+        prev && prev.docKey === docKey && prev.rotation === slot.rotation ? prev : null,
+      );
       setRendering(true);
       engine
         .enqueue({
@@ -142,20 +169,20 @@ function VirtualPageCanvas({
         .then((res) => {
           if (cancelled) return;
           paintFromSurface(res.surface);
+          setRenderedMeta({ docKey, rotation: slot.rotation, key });
           setRendering(false);
           if (!res.fromCache) {
             onRenderMs(res.renderMs);
           }
         })
-        .catch((err) => {
+        .catch(() => {
           if (cancelled) return;
-          if (!(err instanceof RenderCancelledError)) {
-            setRendering(false);
-          }
+          setRendering(false);
         });
     }
 
     if (renderTextLayer) {
+      setPdfPage(null);
       void doc
         .getPage(slot.pageNumber)
         .then((page) => {
@@ -164,6 +191,8 @@ function VirtualPageCanvas({
         .catch(() => {
           if (!cancelled) setPdfPage(null);
         });
+    } else {
+      setPdfPage(null);
     }
 
     return () => {
@@ -172,7 +201,7 @@ function VirtualPageCanvas({
     };
     // Intentionally include priority only on initial enqueue for this key
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, docId, revision, slot.pageNumber, slot.rotation, scale, dpr, engine, Boolean(renderTextLayer)]);
+  }, [doc, docId, docKey, revision, slot.pageNumber, slot.rotation, scale, dpr, engine, Boolean(renderTextLayer)]);
 
   return (
     <div
@@ -189,7 +218,11 @@ function VirtualPageCanvas({
       <canvas
         ref={canvasRef}
         className="pdf-page-filter block h-full w-full"
-        style={{ width: slot.width, height: slot.height }}
+        style={{
+          width: slot.width,
+          height: slot.height,
+          visibility: hasMatchingRotation ? 'visible' : 'hidden',
+        }}
       />
 
       {rendering && (
@@ -263,6 +296,14 @@ export function PdfViewport({
   const pendingZoomRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const fpsRef = useRef({ frames: 0, lastTs: performance.now() });
+  const prevTabIdRef = useRef<string>(tab.id);
+  const pendingScrollResetTabRef = useRef<string | null>(null);
+  const prevLayoutModeRef = useRef<{
+    tabId: string;
+    viewMode: typeof viewMode;
+    viewRotation: PageRotation;
+  }>({ tabId: tab.id, viewMode, viewRotation });
+  const programmaticScrollRef = useRef<{ targetTop: number; expiresAt: number } | null>(null);
 
   // Open PDF.js proxy cleanly using bytes.slice() via openPdfjsProxy
   useEffect(() => {
@@ -270,10 +311,14 @@ export function PdfViewport({
     let loadedDoc: PDFDocumentProxy | null = null;
     setLoading(true);
     setLoadError(null);
+    // Immediately drop previous tab/revision proxy so stale docs/pages never render
+    setPdfDoc(null);
+    onPdfDocumentReady?.(null);
 
     openPdfjsProxy(tab.bytes, password)
       .then(async (doc) => {
         if (disposed) {
+          engine.cancelForDocument(doc);
           void doc.destroy();
           return;
         }
@@ -286,6 +331,7 @@ export function PdfViewport({
         const batchSize = 24;
         // Fetch first page immediately for crisp initial layout
         const firstPage = await doc.getPage(1);
+        if (disposed) return;
         const firstVp = firstPage.getViewport({ scale: 1, rotation: 0 });
         for (let i = 0; i < doc.numPages; i++) {
           const existing = tab.geometries[i];
@@ -343,6 +389,7 @@ export function PdfViewport({
       engine.cancelByPrefix(`${tab.id}:r${tab.revision}:`);
       onPdfDocumentReady?.(null);
       if (loadedDoc) {
+        engine.cancelForDocument(loadedDoc);
         void loadedDoc.destroy();
       }
     };
@@ -350,7 +397,44 @@ export function PdfViewport({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.revision, password]);
 
-  // Measure viewport container with ResizeObserver
+  // Reset scroll offset and transient zoom/scroll state whenever switching tabs
+  useEffect(() => {
+    if (prevTabIdRef.current === tab.id) return;
+    prevTabIdRef.current = tab.id;
+    pendingScrollResetTabRef.current = tab.id;
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    if (zoomDebounceRef.current) {
+      clearTimeout(zoomDebounceRef.current);
+      zoomDebounceRef.current = null;
+    }
+    pendingZoomRef.current = null;
+    programmaticScrollRef.current = { targetTop: 0, expiresAt: performance.now() + 250 };
+    setPreviewZoomRatio(1);
+    setScrollTop(0);
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [tab.id]);
+
+  // Ensure the newly mounted scroll container starts at 0 after tab switch finishes loading
+  useEffect(() => {
+    if (loading || !pdfDoc || pendingScrollResetTabRef.current !== tab.id) return;
+    if (scrollTargetPage !== null) {
+      pendingScrollResetTabRef.current = null;
+      return;
+    }
+    const el = containerRef.current;
+    if (!el) return;
+    programmaticScrollRef.current = { targetTop: 0, expiresAt: performance.now() + 200 };
+    el.scrollTop = 0;
+    setScrollTop(0);
+    pendingScrollResetTabRef.current = null;
+  }, [loading, pdfDoc, scrollTargetPage, tab.id]);
+
+  // Measure viewport container with ResizeObserver (re-run once scroll container mounts after loading)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -362,7 +446,7 @@ export function PdfViewport({
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [loading, pdfDoc]);
 
   // Sync Fit-Width / Fit-Page presets
   useEffect(() => {
@@ -473,6 +557,13 @@ export function PdfViewport({
       if (!el) return;
       const top = el.scrollTop;
       setScrollTop(top);
+      const guard = programmaticScrollRef.current;
+      if (guard && performance.now() < guard.expiresAt && Math.abs(top - guard.targetTop) <= 4) {
+        return;
+      }
+      if (guard && performance.now() >= guard.expiresAt) {
+        programmaticScrollRef.current = null;
+      }
       if (viewMode !== 'single') {
         const center = findCenterPage(layout.rows, top, el.clientHeight);
         if (center !== currentPage) {
@@ -482,25 +573,70 @@ export function PdfViewport({
     });
   }, [currentPage, layout.rows, setCurrentPage, viewMode]);
 
-  // Respond to scrollTargetPage jumps
+  // Cancel any pending scroll rAF on unmount
   useEffect(() => {
-    if (scrollTargetPage === null) return;
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  // Resync scroll offset to currentPage when viewMode or viewRotation changes
+  useEffect(() => {
+    const prev = prevLayoutModeRef.current;
+    const changed =
+      prev.tabId === tab.id &&
+      (prev.viewMode !== viewMode || prev.viewRotation !== viewRotation);
+    prevLayoutModeRef.current = { tabId: tab.id, viewMode, viewRotation };
+    if (!changed || loading || !pdfDoc) return;
+
     const el = containerRef.current;
+    if (!el) return;
+
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+
+    if (viewMode === 'single') {
+      programmaticScrollRef.current = { targetTop: 0, expiresAt: performance.now() + 200 };
+      el.scrollTop = 0;
+      setScrollTop(0);
+      return;
+    }
+
+    const clampedIdx = Math.max(0, Math.min(tab.pageCount - 1, currentPage - 1));
+    const rowIdx = layout.pageToRow[clampedIdx] ?? 0;
+    const row = layout.rows[rowIdx];
+    const targetTop = row ? Math.max(0, row.y - 16) : 0;
+    programmaticScrollRef.current = { targetTop, expiresAt: performance.now() + 200 };
+    el.scrollTop = targetTop;
+    setScrollTop(el.scrollTop);
+  }, [currentPage, layout.pageToRow, layout.rows, loading, pdfDoc, tab.id, tab.pageCount, viewMode, viewRotation]);
+
+  // Respond to scrollTargetPage jumps once document and container are ready
+  useEffect(() => {
+    if (scrollTargetPage === null || loading || !pdfDoc) return;
+    const el = containerRef.current;
+    if (!el) return;
     const clampedIdx = Math.max(0, Math.min(tab.pageCount - 1, scrollTargetPage - 1));
     if (viewMode === 'single') {
-      if (el) el.scrollTop = 0;
+      programmaticScrollRef.current = { targetTop: 0, expiresAt: performance.now() + 200 };
+      el.scrollTop = 0;
       setScrollTop(0);
       clearScrollTarget();
       return;
     }
     const rowIdx = layout.pageToRow[clampedIdx] ?? 0;
     const row = layout.rows[rowIdx];
-    if (el && row) {
-      el.scrollTop = Math.max(0, row.y - 16);
-      setScrollTop(el.scrollTop);
-    }
+    const targetTop = row ? Math.max(0, row.y - 16) : 0;
+    programmaticScrollRef.current = { targetTop, expiresAt: performance.now() + 200 };
+    el.scrollTop = targetTop;
+    setScrollTop(el.scrollTop);
     clearScrollTarget();
-  }, [clearScrollTarget, layout.pageToRow, layout.rows, scrollTargetPage, tab.pageCount, viewMode]);
+  }, [clearScrollTarget, layout.pageToRow, layout.rows, loading, pdfDoc, scrollTargetPage, tab.pageCount, viewMode]);
 
   // Instant CSS-transform Ctrl+Wheel / pinch zoom with debounced HiDPI re-raster
   const handleWheel = useCallback(

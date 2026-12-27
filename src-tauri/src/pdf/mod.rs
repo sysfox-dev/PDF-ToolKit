@@ -194,6 +194,35 @@ pub(crate) fn get_page_crop_box(doc: &Document, page_id: ObjectId) -> Option<[f6
     get_inherited_page_attr(doc, page_id, b"CropBox").and_then(|obj| resolve_rect(doc, obj))
 }
 
+fn normalize_rect(r: [f64; 4]) -> [f64; 4] {
+    [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]
+}
+
+/// Return a page's visible box (`CropBox` intersected with `MediaBox`),
+/// falling back to `MediaBox` if `CropBox` is absent or the intersection is degenerate.
+pub(crate) fn get_page_visible_box(doc: &Document, page_id: ObjectId) -> [f64; 4] {
+    let mb = normalize_rect(get_page_media_box(doc, page_id));
+    let Some(raw_cb) = get_page_crop_box(doc, page_id) else {
+        return mb;
+    };
+    let cb = normalize_rect(raw_cb);
+    let llx = mb[0].max(cb[0]);
+    let lly = mb[1].max(cb[1]);
+    let urx = mb[2].min(cb[2]);
+    let ury = mb[3].min(cb[3]);
+    if llx.is_finite()
+        && lly.is_finite()
+        && urx.is_finite()
+        && ury.is_finite()
+        && urx > llx
+        && ury > lly
+    {
+        [llx, lly, urx, ury]
+    } else {
+        mb
+    }
+}
+
 /// Normalize any degree rotation into `{0, 90, 180, 270}`.
 pub(crate) fn normalize_rotation(deg: i32) -> i32 {
     let r = deg.rem_euclid(360);

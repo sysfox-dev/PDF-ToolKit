@@ -5,7 +5,7 @@ use lopdf::{dictionary, Document, Object, Stream};
 use serde::{Deserialize, Serialize};
 
 use super::watermark::{ensure_font_resource, estimate_text_width, f32_obj, parse_hex_color};
-use super::{get_ordered_page_ids, get_page_media_box, obj_to_f64, save_doc};
+use super::{get_ordered_page_ids, get_page_visible_box, obj_to_f64, save_doc};
 
 /// Redaction rectangle specified in normalized `[0..1]` top-left coordinates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,7 +115,7 @@ pub fn apply_redactions_with_report(
 
     for (page_index, page_regions) in by_page {
         let pid = page_ids[page_index];
-        let mb = get_page_media_box(&doc, pid);
+        let mb = get_page_visible_box(&doc, pid);
         let pw = mb[2] - mb[0];
         let ph = mb[3] - mb[1];
 

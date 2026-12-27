@@ -61,6 +61,7 @@ export const FormDesignerPanel: React.FC<FormDesignerPanelProps> = ({
   const setAppMode = useAppStore((s) => s.setAppMode);
   const selectEditorItem = useAppStore((s) => s.selectEditorItem);
   const jumpToPage = useAppStore((s) => s.jumpToPage);
+  const pushToast = useAppStore((s) => s.pushToast);
 
   const rawFields = useAppStore((s) => (docId ? s.formFieldsByDoc[docId] : undefined));
   const setFormFields = useAppStore((s) => s.setFormFields);
@@ -84,14 +85,19 @@ export const FormDesignerPanel: React.FC<FormDesignerPanelProps> = ({
   };
 
   const handleExportJson = () => {
+    const filename = `${documentName.replace(/\.pdf$/i, '')}-form-data.json`;
     const json = exportFormDataToJson(fields, documentName);
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${documentName.replace(/\.pdf$/i, '')}-form-data.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+    pushToast(
+      'success',
+      locale === 'zh-CN' ? `已导出表单数据：${filename}` : `Exported form data: ${filename}`,
+    );
   };
 
   const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {

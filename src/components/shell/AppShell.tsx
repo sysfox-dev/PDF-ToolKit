@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -11,10 +11,12 @@ import {
   FolderOpen,
   Gauge,
   GitCompareArrows,
+  Hexagon,
   Loader2,
   Minimize2,
   Moon,
   RotateCw,
+  Ruler,
   Save,
   ScanText,
   Scissors,
@@ -23,6 +25,7 @@ import {
   Sparkles,
   Stamp,
   Sun,
+  Waypoints,
   X,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
@@ -89,6 +92,8 @@ export function AppShell({
   const setReadingTheme = useAppStore((s) => s.setReadingTheme);
   const appMode = useAppStore((s) => s.appMode);
   const setAppMode = useAppStore((s) => s.setAppMode);
+  const setActiveTool = useAppStore((s) => s.setActiveTool);
+  const setInspectorOpen = useAppStore((s) => s.setInspectorOpen);
   const tabs = useAppStore((s) => s.tabs);
   const activeTabId = useAppStore((s) => s.activeTabId);
   const annotationsByDoc = useAppStore((s) => s.annotationsByDoc);
@@ -117,6 +122,42 @@ export function AppShell({
     loadRecentFiles(),
   );
   const recentFiles = controlledRecentFiles ?? internalRecent;
+
+  // Auto-dismiss toasts (4s for info/success/warning, 7s for error) with proper cleanup
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    const activeIds = new Set(toasts.map((toast) => toast.id));
+
+    for (const [id, timer] of timers.entries()) {
+      if (!activeIds.has(id)) {
+        clearTimeout(timer);
+        timers.delete(id);
+      }
+    }
+
+    for (const toast of toasts) {
+      if (!timers.has(toast.id)) {
+        const delay = toast.kind === 'error' ? 7000 : 4000;
+        const timer = setTimeout(() => {
+          timers.delete(toast.id);
+          dismissToast(toast.id);
+        }, delay);
+        timers.set(toast.id, timer);
+      }
+    }
+  }, [toasts, dismissToast]);
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   // Apply reading theme attribute to root document
   useEffect(() => {
@@ -436,6 +477,51 @@ export function AppShell({
         keywords: ['diff', 'compare'],
         icon: <GitCompareArrows size={13} />,
         onExecute: () => triggerTool('diff'),
+      },
+      {
+        id: 'tool.measure_distance',
+        title: locale === 'zh-CN' ? '测量距离' : 'Measure Distance',
+        subtitle:
+          locale === 'zh-CN' ? '测量两点间的长度与比例尺距离' : 'Measure length between two points',
+        group: 'tools',
+        keywords: ['measure', 'distance', 'ruler', 'length', '测量', '距离', '尺'],
+        icon: <Ruler size={13} />,
+        disabled: !activeTab,
+        onExecute: () => {
+          setAppMode('annotate');
+          setActiveTool('measure_distance');
+          setInspectorOpen(true);
+        },
+      },
+      {
+        id: 'tool.measure_perimeter',
+        title: locale === 'zh-CN' ? '测量周长' : 'Measure Perimeter',
+        subtitle:
+          locale === 'zh-CN' ? '沿多段折线测量总周长' : 'Measure total perimeter along a polyline',
+        group: 'tools',
+        keywords: ['measure', 'perimeter', 'polyline', 'length', '测量', '周长'],
+        icon: <Waypoints size={13} />,
+        disabled: !activeTab,
+        onExecute: () => {
+          setAppMode('annotate');
+          setActiveTool('measure_perimeter');
+          setInspectorOpen(true);
+        },
+      },
+      {
+        id: 'tool.measure_area',
+        title: locale === 'zh-CN' ? '测量面积' : 'Measure Area',
+        subtitle:
+          locale === 'zh-CN' ? '测量闭合多边形区域的面积' : 'Measure enclosed polygon area',
+        group: 'tools',
+        keywords: ['measure', 'area', 'polygon', '测量', '面积'],
+        icon: <Hexagon size={13} />,
+        disabled: !activeTab,
+        onExecute: () => {
+          setAppMode('annotate');
+          setActiveTool('measure_area');
+          setInspectorOpen(true);
+        },
       },
     ];
     return extraCommands ? [...base, ...extraCommands] : base;

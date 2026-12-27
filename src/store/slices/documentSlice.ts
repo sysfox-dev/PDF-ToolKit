@@ -23,6 +23,7 @@ export interface DocumentSlice {
       geometries?: PageGeometry[];
       outlines?: OutlineItem[];
       metadata?: PdfMetadata;
+      encrypted?: boolean;
       dirty?: boolean;
       filePath?: string | null;
       name?: string;
@@ -45,12 +46,13 @@ export const createDocumentSlice: StoreSlice<DocumentSlice> = (set) => ({
     set((state) => {
       const existing = state.tabs.find((t) => t.id === tab.id);
       if (existing) {
-        return { activeTabId: existing.id };
+        return { activeTabId: existing.id, scrollTargetPage: null };
       }
       return {
         tabs: [...state.tabs, tab],
         activeTabId: tab.id,
         currentPage: 1,
+        scrollTargetPage: null,
       };
     }),
 
@@ -68,13 +70,17 @@ export const createDocumentSlice: StoreSlice<DocumentSlice> = (set) => ({
         tabs: nextTabs,
         activeTabId: nextActive,
         currentPage: 1,
+        scrollTargetPage: null,
       };
     }),
 
   setActiveTab: (tabId) =>
-    set((state) =>
-      state.tabs.some((t) => t.id === tabId) ? { activeTabId: tabId, currentPage: 1 } : state,
-    ),
+    set((state) => {
+      if (state.activeTabId === tabId) return state;
+      return state.tabs.some((t) => t.id === tabId)
+        ? { activeTabId: tabId, currentPage: 1, scrollTargetPage: null }
+        : state;
+    }),
 
   updateTabBytes: (tabId, bytes, options) =>
     set((state) => ({
@@ -88,6 +94,7 @@ export const createDocumentSlice: StoreSlice<DocumentSlice> = (set) => ({
           geometries: options?.geometries ?? tab.geometries,
           outlines: options?.outlines ?? tab.outlines,
           metadata: options?.metadata ?? tab.metadata,
+          encrypted: options?.encrypted !== undefined ? options.encrypted : tab.encrypted,
           dirty: options?.dirty ?? true,
           filePath: options?.filePath !== undefined ? options.filePath : tab.filePath,
           name: options?.name ?? tab.name,

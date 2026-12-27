@@ -7,7 +7,10 @@ import {
   releaseSurface,
   type CacheableSurface,
 } from '@/engine/lruCache';
+import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 import {
+  PdfRenderEngine,
+  RenderCancelledError,
   buildRenderCacheKey,
   clampDevicePixelRatio,
   getEffectiveRotation,
@@ -260,5 +263,307 @@ describe('PerfHud', () => {
     useAppStore.setState({ perfHudVisible: false });
     render(createElement(PerfHud));
     expect(screen.queryByTestId('perf-hud')).toBeNull();
+  });
+});
+
+function makeMockCanvas(width = 200, height = 300) {
+  return {
+    width,
+    height,
+    getContext: () => ({
+      fillStyle: '',
+      fillRect: vi.fn(),
+      drawImage: vi.fn(),
+    }),
+  } as unknown as HTMLCanvasElement;
+}
+
+function makeMockDoc(
+  getPageImpl: (pageNumber: number) => Promise<unknown>,
+): PDFDocumentProxy {
+  return {
+    numPages: 10,
+    getPage: vi.fn(getPageImpl),
+  } as unknown as PDFDocumentProxy;
+}
+
+function makeMockPage(renderImpl?: () => { promise: Promise<void>; cancel: () => void }) {
+  return {
+    getViewport: ({ scale }: { scale: number }) => ({
+      width: 200 * scale,
+      height: 300 * scale,
+    }),
+    render: vi.fn(
+      renderImpl ??
+        (() => ({
+          promise: Promise.resolve(),
+          cancel: vi.fn(),
+        })),
+    ),
+  };
+}
+
+describe('PdfRenderEngine slot lifecycle & cancellation', () => {
+  it('releases concurrency slot when getPage rejects so subsequent tabs render', async () => {
+    const origCreateElement = document.createElement.bind(document);
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') return makeMockCanvas();
+      return origCreateElement(tag);
+    });
+
+    try {
+      const engine = new PdfRenderEngine({ maxConcurrent: 1 });
+      const failingDoc = makeMockDoc(() => Promise.reject(new Error('Document destroyed')));
+      const healthyDoc = makeMockDoc(() => Promise.resolve(makeMockPage()));
+
+      await expect(
+        engine.enqueue({
+          key: 'tab1:r1:page:p1:s1:rot0:d1',
+          doc: failingDoc,
+          pageNumber: 1,
+          scale: 1,
+          rotation: 0,
+          dpr: 1,
+        }),
+      ).rejects.toThrow('Document destroyed');
+
+      expect(engine.getActiveCount()).toBe(0);
+
+      const res = await engine.enqueue({
+        key: 'tab2:r1:page:p1:s1:rot0:d1',
+        doc: healthyDoc,
+        pageNumber: 1,
+        scale: 1,
+        rotation: 0,
+        dpr: 1,
+      });
+
+      expect(res.fromCache).toBe(false);
+      expect(res.key).toBe('tab2:r1:page:p1:s1:rot0:d1');
+      expect(engine.getActiveCount()).toBe(0);
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it('releases slot immediately when cancelled while getPage hangs on a destroyed proxy', async () => {
+    const origCreateElement = document.createElement.bind(document);
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') return makeMockCanvas();
+      return origCreateElement(tag);
+    });
+
+    try {
+      const engine = new PdfRenderEngine({ maxConcurrent: 1 });
+      // Simulates a destroyed PDFDocumentProxy whose getPage() promise never settles
+      const hungDoc = makeMockDoc(() => new Promise(() => {}));
+      const healthyDoc = makeMockDoc(() => Promise.resolve(makeMockPage()));
+
+      const hungPromise = engine.enqueue({
+        key: 'hung:r1:page:p1:s1:rot0:d1',
+        doc: hungDoc,
+        pageNumber: 1,
+        scale: 1,
+        rotation: 0,
+        dpr: 1,
+      });
+
+      expect(engine.getActiveCount()).toBe(1);
+
+      const nextPromise = engine.enqueue({
+        key: 'next:r1:page:p1:s1:rot0:d1',
+        doc: healthyDoc,
+        pageNumber: 1,
+        scale: 1,
+        rotation: 0,
+        dpr: 1,
+      });
+
+      expect(engine.getQueueDepth()).toBe(1);
+
+      // Cancel via cancelForDocument (called before doc.destroy() on tab/mode switch)
+      engine.cancelForDocument(hungDoc);
+
+      await expect(hungPromise).rejects.toBeInstanceOf(RenderCancelledError);
+      const nextResult = await nextPromise;
+      expect(nextResult.key).toBe('next:r1:page:p1:s1:rot0:d1');
+      expect(engine.getActiveCount()).toBe(0);
+
+      // Subsequent enqueue against the destroyed proxy fails fast without leaking a slot
+      await expect(
+        engine.enqueue({
+          key: 'hung:r1:page:p2:s1:rot0:d1',
+          doc: hungDoc,
+          pageNumber: 2,
+          scale: 1,
+          rotation: 0,
+          dpr: 1,
+        }),
+      ).rejects.toBeInstanceOf(RenderCancelledError);
+      expect(engine.getActiveCount()).toBe(0);
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it('cancels in-flight renderTask cleanly via cancelByPrefix and drains queued jobs', async () => {
+    const origCreateElement = document.createElement.bind(document);
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') return makeMockCanvas();
+      return origCreateElement(tag);
+    });
+
+    try {
+      const engine = new PdfRenderEngine({ maxConcurrent: 1 });
+      const cancelSpy = vi.fn();
+      const stalledRenderDoc = makeMockDoc(() =>
+        Promise.resolve(
+          makeMockPage(() => ({
+            promise: new Promise<void>(() => {}),
+            cancel: cancelSpy,
+          })),
+        ),
+      );
+      const healthyDoc = makeMockDoc(() => Promise.resolve(makeMockPage()));
+
+      const p1 = engine.enqueue({
+        key: 'docA:r1:page:p1:s1:rot0:d1',
+        doc: stalledRenderDoc,
+        pageNumber: 1,
+        scale: 1,
+        rotation: 0,
+        dpr: 1,
+      });
+
+      // Wait for getPage() to resolve and page.render() to register
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const p2 = engine.enqueue({
+        key: 'docB:r1:page:p1:s1:rot0:d1',
+        doc: healthyDoc,
+        pageNumber: 1,
+        scale: 1,
+        rotation: 0,
+        dpr: 1,
+      });
+
+      engine.cancelByPrefix('docA:');
+
+      await expect(p1).rejects.toBeInstanceOf(RenderCancelledError);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+      const res2 = await p2;
+      expect(res2.key).toBe('docB:r1:page:p1:s1:rot0:d1');
+      expect(engine.getActiveCount()).toBe(0);
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it('coalesces duplicate in-flight requests for the same key and doc', async () => {
+    const origCreateElement = document.createElement.bind(document);
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') return makeMockCanvas();
+      return origCreateElement(tag);
+    });
+
+    try {
+      const engine = new PdfRenderEngine({ maxConcurrent: 2 });
+      const doc = makeMockDoc(() => Promise.resolve(makeMockPage()));
+      const req = {
+        key: 'same:r1:page:p1:s1:rot0:d1',
+        doc,
+        pageNumber: 1,
+        scale: 1,
+        rotation: 0 as const,
+        dpr: 1,
+      };
+      const [r1, r2] = await Promise.all([engine.enqueue(req), engine.enqueue(req)]);
+      expect(r1.key).toBe(req.key);
+      expect(r2.key).toBe(req.key);
+      expect(doc.getPage).toHaveBeenCalledTimes(1);
+      expect(engine.getActiveCount()).toBe(0);
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+});
+
+describe('documentSlice updateTabBytes encrypted option', () => {
+  beforeEach(() => {
+    useAppStore.setState({
+      tabs: [
+        {
+          id: 'tab-sec',
+          name: 'secret.pdf',
+          filePath: null,
+          bytes: new Uint8Array([1, 2, 3]),
+          fileSizeBytes: 3,
+          pageCount: 1,
+          geometries: [{ pageIndex: 0, width: 600, height: 800, rotation: 0 }],
+          outlines: [],
+          metadata: {},
+          encrypted: false,
+          dirty: false,
+          lastModified: 1,
+          revision: 1,
+        },
+      ],
+      activeTabId: 'tab-sec',
+      currentPage: 5,
+      scrollTargetPage: 5,
+    });
+  });
+
+  it('updates encrypted when specified and preserves it when omitted', () => {
+    const store = useAppStore.getState();
+
+    // Omitted preserves false
+    store.updateTabBytes('tab-sec', new Uint8Array([4, 5]));
+    expect(useAppStore.getState().tabs[0].encrypted).toBe(false);
+    expect(useAppStore.getState().tabs[0].revision).toBe(2);
+
+    // Explicit true updates encrypted
+    store.updateTabBytes('tab-sec', new Uint8Array([6, 7]), { encrypted: true });
+    expect(useAppStore.getState().tabs[0].encrypted).toBe(true);
+    expect(useAppStore.getState().tabs[0].revision).toBe(3);
+
+    // Omitted preserves true
+    store.updateTabBytes('tab-sec', new Uint8Array([8, 9]), { dirty: false });
+    expect(useAppStore.getState().tabs[0].encrypted).toBe(true);
+    expect(useAppStore.getState().tabs[0].dirty).toBe(false);
+
+    // Explicit false clears encrypted
+    store.updateTabBytes('tab-sec', new Uint8Array([10]), { encrypted: false });
+    expect(useAppStore.getState().tabs[0].encrypted).toBe(false);
+  });
+
+  it('resets currentPage and clears scrollTargetPage when switching to another tab', () => {
+    const store = useAppStore.getState();
+    store.openTab({
+      id: 'tab-other',
+      name: 'other.pdf',
+      filePath: null,
+      bytes: new Uint8Array([1]),
+      fileSizeBytes: 1,
+      pageCount: 2,
+      geometries: [
+        { pageIndex: 0, width: 600, height: 800, rotation: 0 },
+        { pageIndex: 1, width: 600, height: 800, rotation: 0 },
+      ],
+      outlines: [],
+      metadata: {},
+      encrypted: false,
+      dirty: false,
+      lastModified: 2,
+      revision: 1,
+    });
+    useAppStore.setState({ currentPage: 2, scrollTargetPage: 2 });
+
+    useAppStore.getState().setActiveTab('tab-sec');
+    expect(useAppStore.getState().activeTabId).toBe('tab-sec');
+    expect(useAppStore.getState().currentPage).toBe(1);
+    expect(useAppStore.getState().scrollTargetPage).toBeNull();
   });
 });

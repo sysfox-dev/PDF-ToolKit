@@ -1,8 +1,9 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   ArrowUpRight,
   Circle,
   Eraser,
+  Hexagon,
   Highlighter,
   MessageSquare,
   MessageSquareQuote,
@@ -10,6 +11,7 @@ import {
   MousePointer2,
   PenTool,
   Redo2,
+  Ruler,
   Square,
   Stamp,
   Strikethrough,
@@ -17,7 +19,12 @@ import {
   Underline,
   Undo2,
   Waves,
+  Waypoints,
 } from 'lucide-react';
+import {
+  DEFAULT_HIGHLIGHT_OPACITY,
+  DEFAULT_SOLID_OPACITY,
+} from '@/store/slices/annotationSlice';
 import { useAppStore } from '@/store/useAppStore';
 import type { ToolId } from '@/types/pdf';
 import { ANNOTATION_COLOR_SWATCHES, STAMP_PRESETS } from './annotationUtils';
@@ -61,7 +68,18 @@ const TOOL_GROUPS: ToolDef[][] = [
     { id: 'freetext', icon: <Type size={15} />, labelZh: '文本', labelEn: 'Text', defaultColor: '#111827' },
     { id: 'stamp', icon: <Stamp size={15} />, labelZh: '印章', labelEn: 'Stamp', defaultColor: '#16A34A' },
   ],
+  [
+    { id: 'measure_distance', icon: <Ruler size={15} />, labelZh: '测量距离', labelEn: 'Measure Distance', defaultColor: '#2563EB' },
+    { id: 'measure_perimeter', icon: <Waypoints size={15} />, labelZh: '测量周长', labelEn: 'Measure Perimeter', defaultColor: '#0D9488' },
+    { id: 'measure_area', icon: <Hexagon size={15} />, labelZh: '测量面积', labelEn: 'Measure Area', defaultColor: '#7C3AED' },
+  ],
 ];
+
+type OpacityCategory = 'highlight' | 'solid';
+
+function getOpacityCategory(toolId: ToolId, highlighterMode: boolean): OpacityCategory {
+  return toolId === 'highlight' || (toolId === 'ink' && highlighterMode) ? 'highlight' : 'solid';
+}
 
 export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
   docId,
@@ -79,6 +97,24 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
 
   const canUndo = (history?.past.length ?? 0) > 0;
   const canRedo = (history?.future.length ?? 0) > 0;
+
+  const rememberedOpacityRef = useRef<Record<OpacityCategory, number>>({
+    highlight: DEFAULT_HIGHLIGHT_OPACITY,
+    solid: DEFAULT_SOLID_OPACITY,
+  });
+  const prevCategoryRef = useRef<OpacityCategory | null>(null);
+  const currentCategory = getOpacityCategory(activeTool, toolStyle.highlighterMode && !toolStyle.eraserMode);
+
+  // Keep default opacity aligned when activeTool changes externally (e.g. CommandPalette / MeasurementPanel)
+  useEffect(() => {
+    const nextCategory = getOpacityCategory(activeTool, toolStyle.highlighterMode && !toolStyle.eraserMode);
+    if (prevCategoryRef.current === nextCategory) return;
+    prevCategoryRef.current = nextCategory;
+    const targetOpacity = rememberedOpacityRef.current[nextCategory];
+    if (Math.abs(toolStyle.opacity - targetOpacity) > 0.001) {
+      setToolStyle({ opacity: targetOpacity });
+    }
+  }, [activeTool, toolStyle.highlighterMode, toolStyle.eraserMode, toolStyle.opacity, setToolStyle]);
 
   // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z keyboard shortcuts
   useEffect(() => {
@@ -108,10 +144,13 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
   }, [docId, canUndo, canRedo, undoAnnotation, redoAnnotation]);
 
   const handleSelectTool = (tool: ToolDef) => {
+    const nextCategory = getOpacityCategory(tool.id, false);
+    prevCategoryRef.current = nextCategory;
     setActiveTool(tool.id);
     setToolStyle({
       eraserMode: false,
       highlighterMode: false,
+      opacity: rememberedOpacityRef.current[nextCategory],
       ...(tool.defaultColor ? { color: tool.defaultColor } : {}),
     });
   };
@@ -181,11 +220,15 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
                   title={locale === 'zh-CN' ? '荧光笔模式' : 'Highlighter pen'}
                   aria-pressed={activeTool === 'ink' && toolStyle.highlighterMode && !toolStyle.eraserMode}
                   onClick={() => {
+                    const nextHighlighter = !toolStyle.highlighterMode || toolStyle.eraserMode;
+                    const nextCategory: OpacityCategory = nextHighlighter ? 'highlight' : 'solid';
+                    prevCategoryRef.current = nextCategory;
                     setActiveTool('ink');
                     setToolStyle({
                       eraserMode: false,
-                      highlighterMode: !toolStyle.highlighterMode,
-                      color: toolStyle.highlighterMode ? '#111827' : '#FACC15',
+                      highlighterMode: nextHighlighter,
+                      opacity: rememberedOpacityRef.current[nextCategory],
+                      color: nextHighlighter ? '#FACC15' : '#111827',
                     });
                   }}
                   style={buttonStyle(activeTool === 'ink' && toolStyle.highlighterMode && !toolStyle.eraserMode)}
@@ -197,8 +240,15 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
                   title={locale === 'zh-CN' ? '橡皮擦' : 'Eraser'}
                   aria-pressed={activeTool === 'ink' && toolStyle.eraserMode}
                   onClick={() => {
+                    const nextEraser = !toolStyle.eraserMode;
+                    prevCategoryRef.current = 'solid';
                     setActiveTool('ink');
-                    setToolStyle({ eraserMode: !toolStyle.eraserMode });
+                    setToolStyle({
+                      eraserMode: nextEraser,
+                      ...(nextEraser
+                        ? { highlighterMode: false, opacity: rememberedOpacityRef.current.solid }
+                        : {}),
+                    });
                   }}
                   style={buttonStyle(activeTool === 'ink' && toolStyle.eraserMode)}
                 >
@@ -295,7 +345,11 @@ export const AnnotationToolbar: React.FC<AnnotationToolbarProps> = ({
           max={1}
           step={0.05}
           value={toolStyle.opacity}
-          onChange={(e) => setToolStyle({ opacity: Number(e.target.value) })}
+          onChange={(e) => {
+            const nextOpacity = Number(e.target.value);
+            rememberedOpacityRef.current[currentCategory] = nextOpacity;
+            setToolStyle({ opacity: nextOpacity });
+          }}
           style={{ width: 56, accentColor: 'var(--accent)' }}
         />
         <span style={{ fontVariantNumeric: 'tabular-nums', minWidth: 28, color: 'var(--text-primary)' }}>

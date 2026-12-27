@@ -28,11 +28,7 @@ interface PageThumbnailCardProps {
   dropSide: 'left' | 'right' | null;
   dragging: boolean;
   onSelect: (index: number, e: React.MouseEvent) => void;
-  onDragStart: (index: number, e: React.DragEvent) => void;
-  onDragOver: (index: number, e: React.DragEvent) => void;
-  onDragLeave: () => void;
-  onDrop: (index: number, e: React.DragEvent) => void;
-  onDragEnd: () => void;
+  onPointerDown: (index: number, e: React.PointerEvent) => void;
   onRotateOne?: (index: number) => void;
 }
 
@@ -45,11 +41,7 @@ export function PageThumbnailCard({
   dropSide,
   dragging,
   onSelect,
-  onDragStart,
-  onDragOver,
-  onDragLeave,
-  onDrop,
-  onDragEnd,
+  onPointerDown,
   onRotateOne,
 }: PageThumbnailCardProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -76,6 +68,16 @@ export function PageThumbnailCard({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+
+  // Reset rendered state and clear stale canvas whenever source document/page/rotation changes
+  useEffect(() => {
+    setRendered(false);
+    const canvas = canvasRef.current;
+    if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }, [docProxy, draft.source, draft.sourceIndex, draft.rotation]);
 
   useEffect(() => {
     if (!visible || draft.source === 'blank' || !docProxy) return;
@@ -135,13 +137,8 @@ export function PageThumbnailCard({
   return (
     <div
       ref={cardRef}
-      draggable
       onClick={(e) => onSelect(displayIndex, e)}
-      onDragStart={(e) => onDragStart(displayIndex, e)}
-      onDragOver={(e) => onDragOver(displayIndex, e)}
-      onDragLeave={onDragLeave}
-      onDrop={(e) => onDrop(displayIndex, e)}
-      onDragEnd={onDragEnd}
+      onPointerDown={(e) => onPointerDown(displayIndex, e)}
       role="option"
       aria-selected={selected}
       data-page-index={displayIndex}

@@ -32,11 +32,23 @@ export interface RenderedPageResult {
   fromCache: boolean;
 }
 
-interface QueuedTask {
-  request: Required<Pick<RenderRequest, 'key' | 'doc' | 'pageNumber' | 'scale' | 'rotation' | 'dpr' | 'priority' | 'kind'>>;
+interface Subscriber {
   resolve: (result: RenderedPageResult) => void;
   reject: (reason?: unknown) => void;
+}
+
+interface QueuedTask {
+  request: Required<Pick<RenderRequest, 'key' | 'doc' | 'pageNumber' | 'scale' | 'rotation' | 'dpr' | 'priority' | 'kind'>>;
+  subscribers: Subscriber[];
   cancelled: boolean;
+  settled: boolean;
+}
+
+interface InFlightEntry {
+  id: number;
+  task: QueuedTask;
+  renderTask: RenderTask | null;
+  cancel: () => void;
 }
 
 export class RenderCancelledError extends Error {
@@ -106,8 +118,9 @@ export class PdfRenderEngine {
   readonly cache: LruBitmapCache<HTMLCanvasElement>;
   private readonly maxConcurrent: number;
   private readonly queue: QueuedTask[] = [];
-  private readonly activeTasks = new Map<string, { task: RenderTask; cancelFlag: () => void }>();
-  private runningCount = 0;
+  private readonly inFlight = new Map<number, InFlightEntry>();
+  private readonly destroyedDocs = new WeakSet<PDFDocumentProxy>();
+  private nextTaskId = 1;
 
   constructor(options?: {
     maxBytes?: number;
@@ -134,7 +147,7 @@ export class PdfRenderEngine {
   }
 
   getActiveCount(): number {
-    return this.activeTasks.size;
+    return this.inFlight.size;
   }
 
   invalidateDoc(docId: string): void {
@@ -144,22 +157,18 @@ export class PdfRenderEngine {
   }
 
   cancel(key: string): void {
-    // Cancel pending queued job
+    // Cancel pending queued job(s)
     for (let i = this.queue.length - 1; i >= 0; i--) {
       if (this.queue[i].request.key === key) {
         const [removed] = this.queue.splice(i, 1);
         removed.cancelled = true;
-        removed.reject(new RenderCancelledError(key));
+        this.rejectTask(removed, new RenderCancelledError(key));
       }
     }
-    // Cancel in-flight PDF.js RenderTask
-    const active = this.activeTasks.get(key);
-    if (active) {
-      active.cancelFlag();
-      try {
-        active.task.cancel();
-      } catch {
-        // Ignore already finished task
+    // Cancel in-flight task(s) (covers both awaiting getPage() and active renderTask)
+    for (const entry of Array.from(this.inFlight.values())) {
+      if (entry.task.request.key === key) {
+        entry.cancel();
       }
     }
   }
@@ -169,17 +178,33 @@ export class PdfRenderEngine {
       if (this.queue[i].request.key.startsWith(prefix)) {
         const [removed] = this.queue.splice(i, 1);
         removed.cancelled = true;
-        removed.reject(new RenderCancelledError(removed.request.key));
+        this.rejectTask(removed, new RenderCancelledError(removed.request.key));
       }
     }
-    for (const [key, active] of this.activeTasks.entries()) {
-      if (key.startsWith(prefix)) {
-        active.cancelFlag();
-        try {
-          active.task.cancel();
-        } catch {
-          // Ignore
-        }
+    for (const entry of Array.from(this.inFlight.values())) {
+      if (entry.task.request.key.startsWith(prefix)) {
+        entry.cancel();
+      }
+    }
+  }
+
+  /**
+   * Cancels all queued and in-flight renders referencing a PDFDocumentProxy
+   * (typically right before calling `doc.destroy()` on tab/mode switch) and
+   * marks the proxy destroyed so late enqueues never leak slots or stall.
+   */
+  cancelForDocument(doc: PDFDocumentProxy): void {
+    this.destroyedDocs.add(doc);
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      if (this.queue[i].request.doc === doc) {
+        const [removed] = this.queue.splice(i, 1);
+        removed.cancelled = true;
+        this.rejectTask(removed, new RenderCancelledError(removed.request.key));
+      }
+    }
+    for (const entry of Array.from(this.inFlight.values())) {
+      if (entry.task.request.doc === doc) {
+        entry.cancel();
       }
     }
   }
@@ -188,15 +213,10 @@ export class PdfRenderEngine {
     while (this.queue.length > 0) {
       const item = this.queue.pop()!;
       item.cancelled = true;
-      item.reject(new RenderCancelledError(item.request.key));
+      this.rejectTask(item, new RenderCancelledError(item.request.key));
     }
-    for (const active of this.activeTasks.values()) {
-      active.cancelFlag();
-      try {
-        active.task.cancel();
-      } catch {
-        // Ignore
-      }
+    for (const entry of Array.from(this.inFlight.values())) {
+      entry.cancel();
     }
   }
 
@@ -210,7 +230,7 @@ export class PdfRenderEngine {
     const kind = req.kind ?? 'page';
     const priority = req.priority ?? (kind === 'thumbnail' ? RENDER_PRIORITY.THUMBNAIL : RENDER_PRIORITY.VISIBLE);
 
-    // Fast path: cache hit
+    // Fast path: cache hit (safe even if doc proxy was already destroyed)
     const cached = this.cache.get(req.key);
     if (cached) {
       return Promise.resolve({
@@ -223,25 +243,41 @@ export class PdfRenderEngine {
       });
     }
 
-    // Boost priority if already queued
-    const existing = this.queue.find((item) => item.request.key === req.key && !item.cancelled);
-    if (existing) {
-      if (priority > existing.request.priority) {
-        existing.request.priority = priority;
+    if (this.destroyedDocs.has(req.doc)) {
+      return Promise.reject(new RenderCancelledError(req.key));
+    }
+
+    // Coalesce with an uncancelled queued task for the same key & proxy
+    const existingQueued = this.queue.find(
+      (item) =>
+        item.request.key === req.key &&
+        item.request.doc === req.doc &&
+        !item.cancelled &&
+        !item.settled,
+    );
+    if (existingQueued) {
+      if (priority > existingQueued.request.priority) {
+        existingQueued.request.priority = priority;
         this.sortQueue();
       }
       return new Promise<RenderedPageResult>((resolve, reject) => {
-        const origResolve = existing.resolve;
-        const origReject = existing.reject;
-        existing.resolve = (res) => {
-          origResolve(res);
-          resolve(res);
-        };
-        existing.reject = (err) => {
-          origReject(err);
-          reject(err);
-        };
+        existingQueued.subscribers.push({ resolve, reject });
       });
+    }
+
+    // Coalesce with an uncancelled in-flight task for the same key & proxy
+    for (const entry of this.inFlight.values()) {
+      const task = entry.task;
+      if (
+        task.request.key === req.key &&
+        task.request.doc === req.doc &&
+        !task.cancelled &&
+        !task.settled
+      ) {
+        return new Promise<RenderedPageResult>((resolve, reject) => {
+          task.subscribers.push({ resolve, reject });
+        });
+      }
     }
 
     return new Promise<RenderedPageResult>((resolve, reject) => {
@@ -256,9 +292,9 @@ export class PdfRenderEngine {
           priority,
           kind,
         },
-        resolve,
-        reject,
+        subscribers: [{ resolve, reject }],
         cancelled: false,
+        settled: false,
       };
       this.queue.push(queued);
       this.sortQueue();
@@ -266,39 +302,90 @@ export class PdfRenderEngine {
     });
   }
 
+  private resolveTask(task: QueuedTask, result: RenderedPageResult): void {
+    if (task.settled) return;
+    task.settled = true;
+    const subs = task.subscribers.splice(0);
+    for (const sub of subs) {
+      sub.resolve(result);
+    }
+  }
+
+  private rejectTask(task: QueuedTask, err: unknown): void {
+    if (task.settled) return;
+    task.settled = true;
+    const subs = task.subscribers.splice(0);
+    for (const sub of subs) {
+      sub.reject(err);
+    }
+  }
+
+  private raceWithCancel<T>(promise: Promise<T>, cancelPromise: Promise<never>): Promise<T> {
+    // Prevent unhandled rejections if a destroyed proxy rejects after cancellation won the race
+    promise.catch(() => {});
+    return Promise.race([promise, cancelPromise]);
+  }
+
   private sortQueue(): void {
     this.queue.sort((a, b) => b.request.priority - a.request.priority);
   }
 
   private pump(): void {
-    while (this.runningCount < this.maxConcurrent && this.queue.length > 0) {
+    while (this.inFlight.size < this.maxConcurrent && this.queue.length > 0) {
       const next = this.queue.shift()!;
-      if (next.cancelled) continue;
-      this.runningCount++;
-      void this.executeTask(next).finally(() => {
-        this.runningCount--;
-        this.pump();
+      if (next.cancelled || next.settled) continue;
+      if (this.destroyedDocs.has(next.request.doc)) {
+        next.cancelled = true;
+        this.rejectTask(next, new RenderCancelledError(next.request.key));
+        continue;
+      }
+
+      const id = this.nextTaskId++;
+      let triggerCancel!: () => void;
+      const cancelPromise = new Promise<never>((_, reject) => {
+        triggerCancel = () => reject(new RenderCancelledError(next.request.key));
       });
+      // Prevent unhandled rejection when task finishes before cancel fires
+      cancelPromise.catch(() => {});
+
+      const entry: InFlightEntry = {
+        id,
+        task: next,
+        renderTask: null,
+        cancel: () => {
+          if (next.cancelled || next.settled) return;
+          next.cancelled = true;
+          try {
+            entry.renderTask?.cancel();
+          } catch {
+            // Ignore already finished / destroyed task
+          }
+          triggerCancel();
+        },
+      };
+
+      this.inFlight.set(id, entry);
+      void this.executeTask(entry, cancelPromise);
     }
   }
 
-  private async executeTask(item: QueuedTask): Promise<void> {
+  private async executeTask(entry: InFlightEntry, cancelPromise: Promise<never>): Promise<void> {
+    const item = entry.task;
     const { key, doc, pageNumber, scale, rotation, dpr } = item.request;
-    if (item.cancelled) {
-      item.reject(new RenderCancelledError(key));
-      return;
-    }
-
     const start = performance.now();
-    let page: PDFPageProxy | null = null;
     let canvas: HTMLCanvasElement | null = null;
-    let wasCancelled = false;
 
     try {
-      page = await doc.getPage(pageNumber);
-      if (item.cancelled) {
-        item.reject(new RenderCancelledError(key));
-        return;
+      if (item.cancelled || this.destroyedDocs.has(doc)) {
+        throw new RenderCancelledError(key);
+      }
+
+      const page: PDFPageProxy = await this.raceWithCancel(
+        Promise.resolve(doc.getPage(pageNumber)),
+        cancelPromise,
+      );
+      if (item.cancelled || this.destroyedDocs.has(doc)) {
+        throw new RenderCancelledError(key);
       }
 
       const cssViewport = page.getViewport({ scale, rotation });
@@ -320,43 +407,55 @@ export class PdfRenderEngine {
         canvasContext: ctx,
         viewport: pixelViewport,
       });
+      entry.renderTask = renderTask;
 
-      this.activeTasks.set(key, {
-        task: renderTask,
-        cancelFlag: () => {
-          wasCancelled = true;
-          item.cancelled = true;
-        },
-      });
+      if (item.cancelled || this.destroyedDocs.has(doc)) {
+        try {
+          renderTask.cancel();
+        } catch {
+          // Ignore
+        }
+        throw new RenderCancelledError(key);
+      }
 
-      await renderTask.promise;
+      await this.raceWithCancel(Promise.resolve(renderTask.promise), cancelPromise);
 
-      if (wasCancelled || item.cancelled) {
-        releaseSurface(canvas);
-        item.reject(new RenderCancelledError(key));
-        return;
+      if (item.cancelled || this.destroyedDocs.has(doc)) {
+        throw new RenderCancelledError(key);
       }
 
       this.cache.set(key, canvas);
+      const cachedCanvas = canvas;
+      canvas = null; // Ownership transferred to cache
       const renderMs = Number((performance.now() - start).toFixed(1));
-      item.resolve({
+      this.resolveTask(item, {
         key,
-        surface: canvas,
+        surface: cachedCanvas,
         cssWidth: Math.max(1, Math.round(cssViewport.width)),
         cssHeight: Math.max(1, Math.round(cssViewport.height)),
         renderMs,
         fromCache: false,
       });
     } catch (err) {
-      if (canvas) releaseSurface(canvas);
+      if (canvas) {
+        releaseSurface(canvas);
+        canvas = null;
+      }
       const errName = (err as { name?: string })?.name;
-      if (wasCancelled || item.cancelled || errName === 'RenderingCancelledException') {
-        item.reject(new RenderCancelledError(key));
+      if (
+        item.cancelled ||
+        this.destroyedDocs.has(doc) ||
+        err instanceof RenderCancelledError ||
+        errName === 'RenderingCancelledException'
+      ) {
+        this.rejectTask(item, new RenderCancelledError(key));
       } else {
-        item.reject(err);
+        this.rejectTask(item, err);
       }
     } finally {
-      this.activeTasks.delete(key);
+      entry.renderTask = null;
+      this.inFlight.delete(entry.id);
+      this.pump();
     }
   }
 }

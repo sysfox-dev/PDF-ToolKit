@@ -101,7 +101,7 @@ export function SecurityModal({
     setBusy(true);
     try {
       const nextBytes = await encryptPdf(activeTab.bytes, sec);
-      updateTabBytes(activeTab.id, nextBytes, { dirty: true });
+      updateTabBytes(activeTab.id, nextBytes, { dirty: true, encrypted: true });
       pushToast('success', zh ? '已成功加密 PDF 文档' : 'PDF encrypted successfully.');
       handleClose();
     } catch (err) {
@@ -119,7 +119,7 @@ export function SecurityModal({
     setBusy(true);
     try {
       const nextBytes = await decryptPdf(activeTab.bytes, unlockPassword);
-      updateTabBytes(activeTab.id, nextBytes, { dirty: true });
+      updateTabBytes(activeTab.id, nextBytes, { dirty: true, encrypted: false });
       pushToast('success', zh ? '已移除 PDF 密码保护' : 'PDF unlocked successfully.');
       handleClose();
     } catch (err) {

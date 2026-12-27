@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { createElement } from 'react';
 import { PDFDocument } from 'pdf-lib';
 import {
@@ -178,6 +178,75 @@ describe('Organizer UI Components', () => {
     expect(screen.getByText('Split Studio')).toBeTruthy();
     fireEvent.click(screen.getByText('Single'));
     expect(screen.getByText('Output Preview (3 files)')).toBeTruthy();
+  });
+
+  it('reorders cards via pointer drag (with 6px threshold) and ignores pointercancel', () => {
+    const dispatchPointer = (
+      target: EventTarget,
+      type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+      init: { button?: number; pointerId: number; clientX?: number; clientY?: number },
+    ) => {
+      const evt = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: init.button ?? 0,
+        clientX: init.clientX ?? 0,
+        clientY: init.clientY ?? 0,
+      });
+      Object.defineProperty(evt, 'pointerId', { value: init.pointerId });
+      act(() => {
+        target.dispatchEvent(evt);
+      });
+    };
+
+    render(createElement(PageOrganizerView));
+    const options = screen.getAllByRole('option');
+    expect(options).toHaveLength(3);
+
+    // Give each card deterministic bounding rects side-by-side
+    options.forEach((el, idx) => {
+      Object.defineProperty(el, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          left: idx * 200,
+          right: idx * 200 + 160,
+          top: 0,
+          bottom: 220,
+          width: 160,
+          height: 220,
+          x: idx * 200,
+          y: 0,
+          toJSON: () => {},
+        }),
+      });
+    });
+
+    // Small move (<6px) does not reorder
+    dispatchPointer(options[0], 'pointerdown', { button: 0, pointerId: 1, clientX: 80, clientY: 100 });
+    dispatchPointer(window, 'pointermove', { pointerId: 1, clientX: 83, clientY: 102 });
+    dispatchPointer(window, 'pointerup', { pointerId: 1, clientX: 83, clientY: 102 });
+    expect((screen.getByRole('button', { name: 'Apply Changes' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Cancelled drag does not reorder
+    dispatchPointer(options[0], 'pointerdown', { button: 0, pointerId: 2, clientX: 80, clientY: 100 });
+    dispatchPointer(window, 'pointermove', { pointerId: 2, clientX: 520, clientY: 100 });
+    dispatchPointer(window, 'pointercancel', { pointerId: 2 });
+    expect((screen.getByRole('button', { name: 'Apply Changes' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Mismatched pointerId during drag does not drop early
+    dispatchPointer(options[0], 'pointerdown', { button: 0, pointerId: 3, clientX: 80, clientY: 100 });
+    dispatchPointer(window, 'pointermove', { pointerId: 99, clientX: 520, clientY: 100 });
+    dispatchPointer(window, 'pointerup', { pointerId: 99, clientX: 520, clientY: 100 });
+    expect((screen.getByRole('button', { name: 'Apply Changes' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Real pointer drag from card 0 to right half of card 2 moves page 1 to the end
+    dispatchPointer(window, 'pointermove', { pointerId: 3, clientX: 520, clientY: 100 });
+    dispatchPointer(window, 'pointerup', { pointerId: 3, clientX: 520, clientY: 100 });
+    expect((screen.getByRole('button', { name: 'Apply Changes' }) as HTMLButtonElement).disabled).toBe(false);
+
+    // After moving original page 1 to position 3, last card displays origin badge (1)
+    const reordered = screen.getAllByRole('option');
+    expect(reordered[2]?.textContent).toContain('(1)');
   });
 });
 

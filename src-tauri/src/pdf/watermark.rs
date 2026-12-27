@@ -5,7 +5,7 @@ use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 
-use super::{deref, get_inherited_page_attr, get_ordered_page_ids, get_page_media_box, save_doc};
+use super::{deref, get_inherited_page_attr, get_ordered_page_ids, get_page_visible_box, save_doc};
 
 fn default_black() -> String {
     "#000000".to_string()
@@ -95,7 +95,7 @@ pub fn apply_watermark(bytes: &[u8], config: &WatermarkConfig) -> Result<Vec<u8>
 
     for idx in target_indices {
         let pid = page_ids[idx];
-        let mb = get_page_media_box(&doc, pid);
+        let mb = get_page_visible_box(&doc, pid);
         let (x0, y0, w, h) = (mb[0], mb[1], mb[2] - mb[0], mb[3] - mb[1]);
 
         ensure_font_resource(&mut doc, pid, font_res_name, "Helvetica-Bold")?;
@@ -197,7 +197,7 @@ pub fn apply_header_footer(bytes: &[u8], config: &HeaderFooterConfig) -> Result<
 
     for idx in target_indices {
         let pid = page_ids[idx];
-        let mb = get_page_media_box(&doc, pid);
+        let mb = get_page_visible_box(&doc, pid);
         let (x0, y0, w, h) = (mb[0], mb[1], mb[2] - mb[0], mb[3] - mb[1]);
         let page_num = start_num + idx as u64;
 
@@ -270,7 +270,7 @@ pub fn apply_bates(bytes: &[u8], config: &BatesConfig) -> Result<Vec<u8>, String
 
     for (seq, idx) in target_indices.into_iter().enumerate() {
         let pid = page_ids[idx];
-        let mb = get_page_media_box(&doc, pid);
+        let mb = get_page_visible_box(&doc, pid);
         let (x0, y0, w, h) = (mb[0], mb[1], mb[2] - mb[0], mb[3] - mb[1]);
 
         let stamp = format!(

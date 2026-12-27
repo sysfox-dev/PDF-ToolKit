@@ -56,6 +56,9 @@ export interface AnnotationSlice {
 
 const MAX_HISTORY = 50;
 
+export const DEFAULT_SOLID_OPACITY = 1;
+export const DEFAULT_HIGHLIGHT_OPACITY = 0.45;
+
 function pushHistory(
   map: Record<string, AnnotationHistoryState>,
   docId: string,
@@ -75,7 +78,7 @@ export const createAnnotationSlice: StoreSlice<AnnotationSlice> = (set, get) => 
   toolStyle: {
     color: '#FACC15',
     fillColor: 'transparent',
-    opacity: 0.45,
+    opacity: DEFAULT_SOLID_OPACITY,
     strokeWidth: 2,
     fontSize: 14,
     fontFamily: 'Helvetica',

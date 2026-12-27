@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import {
+  ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -13,8 +14,25 @@ import {
 import { loadPdfDocument } from '@/lib/pdfjs';
 import { diffPdfs, openPdfDialog } from '@/lib/tauri-bridge';
 import { useAppStore } from '@/store/useAppStore';
-import type { DiffResult } from '@/types/pdf';
-import { computePixelDiffHeatmap, computeStructuredLineDiff } from './toolsUtils';
+import type { DiffResult, PageDiffSummary } from '@/types/pdf';
+import { computePixelDiffHeatmap, type LineDiffEntry } from './toolsUtils';
+
+/**
+ * Maps a `PageDiffSummary` returned by `diff_pdfs` directly to display entries
+ * without re-diffing, preserving the exact removed (−) and added (+) signs.
+ */
+export function buildCompareLineEntries(
+  page: Pick<PageDiffSummary, 'removedLines' | 'addedLines'>,
+): LineDiffEntry[] {
+  const entries: LineDiffEntry[] = [];
+  for (const text of page.removedLines) {
+    if (text.trim().length > 0) entries.push({ kind: 'removed', text });
+  }
+  for (const text of page.addedLines) {
+    if (text.trim().length > 0) entries.push({ kind: 'added', text });
+  }
+  return entries;
+}
 
 export interface CompareViewProps {
   open?: boolean;
@@ -45,12 +63,27 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
   );
 
   const [rightDoc, setRightDoc] = useState<RightDocState | null>(null);
+  const [swapped, setSwapped] = useState(false);
   const [pageNumber, setPageNumber] = useState(1);
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [showTextDiff, setShowTextDiff] = useState(true);
   const [diffResult, setDiffResult] = useState<DiffResult | null>(null);
   const [pixelDiffPct, setPixelDiffPct] = useState<number | null>(null);
   const [diffing, setDiffing] = useState(false);
+
+  const baselineDoc = useMemo<RightDocState | null>(() => {
+    if (!leftTab) return null;
+    if (swapped && rightDoc) return rightDoc;
+    return { name: leftTab.name, bytes: leftTab.bytes, pageCount: leftTab.pageCount };
+  }, [leftTab, rightDoc, swapped]);
+
+  const comparedDoc = useMemo<RightDocState | null>(() => {
+    if (!rightDoc) return null;
+    if (swapped && leftTab) {
+      return { name: leftTab.name, bytes: leftTab.bytes, pageCount: leftTab.pageCount };
+    }
+    return rightDoc;
+  }, [leftTab, rightDoc, swapped]);
 
   const leftProxyRef = useRef<PDFDocumentProxy | null>(null);
   const rightProxyRef = useRef<PDFDocumentProxy | null>(null);
@@ -75,15 +108,30 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
 
-  // Run structural text diff whenever rightDoc changes
+  // Clean up proxies before re-loading when baseline/compared documents change
   useEffect(() => {
-    if (!open || !leftTab || !rightDoc) {
+    return () => {
+      void leftProxyRef.current?.destroy();
+      leftProxyRef.current = null;
+    };
+  }, [baselineDoc?.bytes]);
+
+  useEffect(() => {
+    return () => {
+      void rightProxyRef.current?.destroy();
+      rightProxyRef.current = null;
+    };
+  }, [comparedDoc?.bytes]);
+
+  // Run structural text diff whenever baseline or compared document changes
+  useEffect(() => {
+    if (!open || !baselineDoc || !comparedDoc) {
       setDiffResult(null);
       return;
     }
     let cancelled = false;
     setDiffing(true);
-    void diffPdfs(leftTab.bytes, rightDoc.bytes)
+    void diffPdfs(baselineDoc.bytes, comparedDoc.bytes)
       .then((res) => {
         if (!cancelled) setDiffResult(res);
       })
@@ -96,11 +144,11 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [open, leftTab?.id, leftTab?.revision, rightDoc]);
+  }, [open, baselineDoc?.bytes, comparedDoc?.bytes]);
 
   // Render side-by-side pages & compute pixel-diff heatmap
   useEffect(() => {
-    if (!open || !leftTab || !rightDoc) {
+    if (!open || !baselineDoc || !comparedDoc) {
       setPixelDiffPct(null);
       return;
     }
@@ -111,10 +159,10 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
     const renderBoth = async () => {
       try {
         if (!leftProxyRef.current) {
-          leftProxyRef.current = await loadPdfDocument(leftTab.bytes).promise;
+          leftProxyRef.current = await loadPdfDocument(baselineDoc.bytes).promise;
         }
         if (!rightProxyRef.current) {
-          rightProxyRef.current = await loadPdfDocument(rightDoc.bytes).promise;
+          rightProxyRef.current = await loadPdfDocument(comparedDoc.bytes).promise;
         }
         if (cancelled) return;
 
@@ -195,22 +243,7 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
         // ignore
       }
     };
-  }, [open, leftTab?.id, rightDoc, pageNumber]);
-
-  // Clean up proxies on unmount or document swap
-  useEffect(() => {
-    return () => {
-      void leftProxyRef.current?.destroy();
-      leftProxyRef.current = null;
-    };
-  }, [leftTab?.id, leftTab?.revision]);
-
-  useEffect(() => {
-    return () => {
-      void rightProxyRef.current?.destroy();
-      rightProxyRef.current = null;
-    };
-  }, [rightDoc]);
+  }, [open, baselineDoc?.bytes, comparedDoc?.bytes, pageNumber]);
 
   const handleSyncScroll = (source: 'left' | 'right') => {
     if (syncingRef.current) return;
@@ -234,24 +267,20 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
       const count = doc.numPages;
       await doc.destroy();
       setRightDoc({ name: file.name, bytes: file.bytes, pageCount: count });
+      setSwapped(false);
       setPageNumber(1);
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Failed to load PDF');
     }
   };
 
-  if (!open || !leftTab) return null;
+  if (!open || !leftTab || !baselineDoc) return null;
 
-  const maxPages = Math.max(leftTab.pageCount, rightDoc?.pageCount ?? leftTab.pageCount);
+  const maxPages = Math.max(baselineDoc.pageCount, comparedDoc?.pageCount ?? baselineDoc.pageCount);
   const currentDiffPage = diffResult?.pages.find((p) => p.pageIndex === pageNumber - 1);
   const changedPages = diffResult?.pages.filter((p) => p.status !== 'identical') ?? [];
 
-  const lineEntries = currentDiffPage
-    ? computeStructuredLineDiff(
-        currentDiffPage.removedLines.join('\n'),
-        currentDiffPage.addedLines.join('\n'),
-      )
-    : [];
+  const lineEntries = currentDiffPage ? buildCompareLineEntries(currentDiffPage) : [];
 
   return (
     <div
@@ -285,7 +314,9 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
             <div>
               <h2 className="text-sm font-semibold">{zh ? 'PDF 智能对比' : 'Compare PDFs'}</h2>
               <p className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                {leftTab.name} ({leftTab.pageCount}p) vs {rightDoc ? `${rightDoc.name} (${rightDoc.pageCount}p)` : '—'}
+                {zh ? '基准' : 'Baseline'}: {baselineDoc.name} ({baselineDoc.pageCount}p) →{' '}
+                {zh ? '对比' : 'Compared'}:{' '}
+                {comparedDoc ? `${comparedDoc.name} (${comparedDoc.pageCount}p)` : '—'}
               </p>
             </div>
           </div>
@@ -360,6 +391,24 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
               {zh ? '文本差异' : 'Text Diff'}
             </button>
 
+            {rightDoc && (
+              <button
+                type="button"
+                onClick={() => setSwapped((v) => !v)}
+                className="flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-default)',
+                  color: 'var(--text-secondary)',
+                }}
+                title={zh ? '交换基准文档与对比文档' : 'Swap Baseline and Compared PDFs'}
+                data-testid="compare-swap-btn"
+              >
+                <ArrowLeftRight size={13} />
+                {zh ? '交换左右' : 'Swap'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void handlePickSecondFile()}
@@ -367,7 +416,7 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
               style={{ borderColor: 'var(--border-default)', color: 'var(--text-primary)' }}
             >
               <FolderOpen size={13} />
-              {rightDoc ? (zh ? '更换右侧文档' : 'Change File') : zh ? '选择对比文档' : 'Select PDF'}
+              {rightDoc ? (zh ? '更换对比文档' : 'Change File') : zh ? '选择对比文档' : 'Select PDF'}
             </button>
 
             <button
@@ -461,7 +510,10 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => setRightDoc({ name: t.name, bytes: t.bytes, pageCount: t.pageCount })}
+                  onClick={() => {
+                    setRightDoc({ name: t.name, bytes: t.bytes, pageCount: t.pageCount });
+                    setSwapped(false);
+                  }}
                   className="rounded-lg border px-3 py-2 text-xs font-medium"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
@@ -483,8 +535,8 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
               style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
             >
               <div className="mb-2 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                {zh ? '原始版本：' : 'Left: '}
-                {leftTab.name}
+                {zh ? '基准文档（原始 / −）：' : 'Baseline (Original / −): '}
+                {baselineDoc.name}
               </div>
               <canvas
                 ref={leftCanvasRef}
@@ -501,8 +553,8 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
               style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
             >
               <div className="mb-2 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                {zh ? '对比版本：' : 'Right: '}
-                {rightDoc.name}
+                {zh ? '对比文档（新版本 / +）：' : 'Compared (New / +): '}
+                {comparedDoc?.name}
               </div>
               <div className="relative inline-block max-w-full">
                 <canvas
@@ -547,6 +599,17 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
                     </span>
                   )}
                 </div>
+                <div
+                  className="flex items-center gap-3 border-b px-3 py-1.5 text-[10px]"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                >
+                  <span style={{ color: 'var(--danger)' }}>
+                    − {zh ? '基准独有（已移除）' : 'Removed from baseline'}
+                  </span>
+                  <span style={{ color: 'var(--success)' }}>
+                    + {zh ? '对比新增' : 'Added in compared'}
+                  </span>
+                </div>
                 <div className="flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed">
                   {!currentDiffPage || currentDiffPage.status === 'identical' ? (
                     <div className="p-3 text-center font-sans text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -557,6 +620,7 @@ export function CompareView({ open = true, onClose }: CompareViewProps) {
                       {lineEntries.map((entry, idx) => (
                         <div
                           key={idx}
+                          data-diff-kind={entry.kind}
                           className="rounded px-2 py-1 break-words"
                           style={{
                             backgroundColor:

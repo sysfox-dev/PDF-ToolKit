@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default desktop capabilities for PDF-Toolkit","local":true,"windows":["main"],"permissions":["core:default","dialog:default","fs:default"]}}
+{"default":{"identifier":"default","description":"Default desktop capabilities for PDF-Toolkit","local":true,"windows":["main"],"permissions":["core:default","dialog:default","fs:default","fs:allow-read-file","fs:allow-write-file","fs:allow-write-text-file"]}}

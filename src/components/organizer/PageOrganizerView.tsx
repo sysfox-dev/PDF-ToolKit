@@ -77,9 +77,25 @@ export function PageOrganizerView({
   const [externalProxies, setExternalProxies] = useState<Record<string, PDFDocumentProxy>>({});
   const [docProxy, setDocProxy] = useState<PDFDocumentProxy | null>(null);
 
-  // Drag-and-drop state
+  // Drag-and-drop state (pointer-based for reliable WebView2 reordering)
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const [dropState, setDropState] = useState<{ index: number; side: 'left' | 'right' } | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const dropStateRef = useRef<{ index: number; side: 'left' | 'right' } | null>(null);
+  const suppressClickRef = useRef(false);
+  const cleanupPointerDragRef = useRef<(() => void) | null>(null);
+  const pointerDragRef = useRef<{
+    pointerId: number;
+    startIndex: number;
+    startX: number;
+    startY: number;
+    active: boolean;
+    movingIndices: number[];
+  } | null>(null);
 
   // Insert blank popover state
   const [blankMenuOpen, setBlankMenuOpen] = useState(false);
@@ -129,6 +145,7 @@ export function PageOrganizerView({
     let currentProxy: PDFDocumentProxy | null = null;
 
     try {
+      setDocProxy(null);
       loadingTask = loadPdfDocument(activeTab.bytes);
       void loadingTask.promise
         .then((proxy) => {
@@ -153,10 +170,11 @@ export function PageOrganizerView({
     };
   }, [activeTab?.id, activeTab?.revision]);
 
-  // Clean up external PDF proxies on unmount
+  // Clean up external PDF proxies and any active pointer drag listeners on unmount
   useEffect(() => {
     const proxiesMap = externalProxiesRef.current;
     return () => {
+      cleanupPointerDragRef.current?.();
       proxiesMap.forEach((proxy) => {
         void proxy.destroy();
       });
@@ -165,6 +183,10 @@ export function PageOrganizerView({
   }, []);
 
   const handleSelect = (index: number, e: React.MouseEvent) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     const res = computeSelectionAfterClick(
       selected,
       index,
@@ -445,54 +467,177 @@ export function PageOrganizerView({
     }
   };
 
-  // HTML5 Drag & Drop handlers supporting multi-select drag
-  const handleDragStart = (index: number, e: React.DragEvent) => {
-    setDraggingIndex(index);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', String(index));
-    if (!selected.includes(index)) {
-      setSelected([index]);
-      setAnchor(index);
-    }
-  };
+  // Pointer-based drag & drop supporting multi-select reorder reliably under WebView2
+  const hitTestCard = useCallback(
+    (clientX: number, clientY: number): { index: number; side: 'left' | 'right' } | null => {
+      if (typeof document.elementFromPoint === 'function') {
+        const el = document.elementFromPoint(clientX, clientY);
+        const card = el?.closest?.('[data-page-index]') as HTMLElement | null;
+        if (card) {
+          const idx = Number.parseInt(card.dataset.pageIndex ?? '', 10);
+          if (Number.isFinite(idx)) {
+            const rect = card.getBoundingClientRect();
+            const side: 'left' | 'right' = clientX < rect.left + rect.width / 2 ? 'left' : 'right';
+            return { index: idx, side };
+          }
+        }
+      }
 
-  const handleDragOver = (index: number, e: React.DragEvent) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    const rect = e.currentTarget.getBoundingClientRect();
-    const side: 'left' | 'right' = e.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
-    setDropState({ index, side });
-  };
+      const cards = gridRef.current?.querySelectorAll<HTMLElement>('[data-page-index]');
+      if (!cards || cards.length === 0) return null;
 
-  const handleDrop = (index: number, e: React.DragEvent) => {
-    e.preventDefault();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const side: 'left' | 'right' = e.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
-    const targetSlot = side === 'left' ? index : index + 1;
-    const moving = selected.length > 0 && draggingIndex !== null && selected.includes(draggingIndex)
-      ? selected
-      : draggingIndex !== null
-        ? [draggingIndex]
-        : [];
-    if (moving.length > 0) {
-      const reordered = reorderItems(drafts, moving, targetSlot);
-      setDrafts(reordered);
-      const movingIds = new Set(moving.map((i) => drafts[i]?.id));
-      const newSelected: number[] = [];
-      reordered.forEach((it, idx) => {
-        if (movingIds.has(it.id)) newSelected.push(idx);
-      });
-      setSelected(newSelected);
-      setHasEdits(true);
-    }
-    setDraggingIndex(null);
-    setDropState(null);
-  };
+      // Exact bounding-rect hit check first (also handles jsdom environments)
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        ) {
+          const idx = Number.parseInt(card.dataset.pageIndex ?? '', 10);
+          if (Number.isFinite(idx)) {
+            const side: 'left' | 'right' = clientX < rect.left + rect.width / 2 ? 'left' : 'right';
+            return { index: idx, side };
+          }
+        }
+      }
 
-  const handleDragEnd = () => {
-    setDraggingIndex(null);
-    setDropState(null);
-  };
+      // Snap to nearest card when pointer is inside grid gaps
+      let best: { index: number; side: 'left' | 'right'; dist: number } | null = null;
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const idx = Number.parseInt(card.dataset.pageIndex ?? '', 10);
+        if (!Number.isFinite(idx)) continue;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dist = Math.hypot(clientX - cx, clientY - cy);
+        if (!best || dist < best.dist) {
+          best = { index: idx, side: clientX < cx ? 'left' : 'right', dist };
+        }
+      }
+      return best ? { index: best.index, side: best.side } : null;
+    },
+    [],
+  );
+
+  const handleCardPointerDown = useCallback(
+    (index: number, e: React.PointerEvent) => {
+      if (e.button !== 0) return;
+      if ((e.target as HTMLElement | null)?.closest('button')) return;
+
+      cleanupPointerDragRef.current?.();
+
+      const drag = {
+        pointerId: e.pointerId,
+        startIndex: index,
+        startX: e.clientX,
+        startY: e.clientY,
+        active: false,
+        movingIndices: [] as number[],
+      };
+      pointerDragRef.current = drag;
+
+      const prevCursor = document.body.style.cursor;
+      const isSamePointer = (eventPointerId: number | undefined, activePointerId: number | undefined) =>
+        eventPointerId === undefined || activePointerId === undefined || eventPointerId === activePointerId;
+
+      const resetDrag = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        cleanupPointerDragRef.current = null;
+        pointerDragRef.current = null;
+        dropStateRef.current = null;
+        document.body.style.cursor = prevCursor;
+        setDraggingIndex(null);
+        setDropState(null);
+      };
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const cur = pointerDragRef.current;
+        if (!cur || !isSamePointer(moveEvent.pointerId, cur.pointerId)) return;
+
+        if (!cur.active) {
+          const distance = Math.hypot(
+            moveEvent.clientX - cur.startX,
+            moveEvent.clientY - cur.startY,
+          );
+          if (distance < 6) return;
+
+          cur.active = true;
+          const currentSelected = selectedRef.current;
+          if (currentSelected.includes(cur.startIndex)) {
+            cur.movingIndices = [...currentSelected];
+          } else {
+            cur.movingIndices = [cur.startIndex];
+            setSelected([cur.startIndex]);
+            setAnchor(cur.startIndex);
+          }
+          document.body.style.cursor = 'grabbing';
+          setDraggingIndex(cur.startIndex);
+        }
+
+        moveEvent.preventDefault();
+        const target = hitTestCard(moveEvent.clientX, moveEvent.clientY);
+        const prev = dropStateRef.current;
+        if (prev?.index !== target?.index || prev?.side !== target?.side) {
+          dropStateRef.current = target;
+          setDropState(target);
+        }
+      };
+
+      const onPointerUp = (upEvent: PointerEvent) => {
+        const cur = pointerDragRef.current;
+        if (!cur || !isSamePointer(upEvent.pointerId, cur.pointerId)) return;
+
+        const wasActive = cur.active;
+        const moving = cur.movingIndices;
+        const drop = wasActive
+          ? (hitTestCard(upEvent.clientX, upEvent.clientY) ?? dropStateRef.current)
+          : null;
+
+        resetDrag();
+
+        if (!wasActive) return;
+
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+
+        if (drop && moving.length > 0) {
+          const curDrafts = draftsRef.current;
+          const targetSlot = drop.side === 'left' ? drop.index : drop.index + 1;
+          const reordered = reorderItems(curDrafts, moving, targetSlot);
+          const changed = reordered.some((it, i) => it.id !== curDrafts[i]?.id);
+          if (changed) {
+            setDrafts(reordered);
+            const movingIds = new Set(moving.map((i) => curDrafts[i]?.id));
+            const newSelected: number[] = [];
+            reordered.forEach((it, idx) => {
+              if (movingIds.has(it.id)) newSelected.push(idx);
+            });
+            setSelected(newSelected);
+            setHasEdits(true);
+          }
+        }
+      };
+
+      const onPointerCancel = (cancelEvent: PointerEvent) => {
+        const cur = pointerDragRef.current;
+        if (!cur || !isSamePointer(cancelEvent.pointerId, cur.pointerId)) return;
+        resetDrag();
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      cleanupPointerDragRef.current = resetDrag;
+    },
+    [hitTestCard],
+  );
 
   if (!activeTab) {
     return (
@@ -818,6 +963,7 @@ export function PageOrganizerView({
         }}
       >
         <div
+          ref={gridRef}
           role="listbox"
           aria-multiselectable="true"
           className="flex flex-wrap content-start justify-center gap-5 sm:justify-start"
@@ -840,11 +986,7 @@ export function PageOrganizerView({
                 dropSide={dropState?.index === idx ? dropState.side : null}
                 dragging={draggingIndex === idx}
                 onSelect={handleSelect}
-                onDragStart={handleDragStart}
-                onDragOver={handleDragOver}
-                onDragLeave={() => setDropState(null)}
-                onDrop={handleDrop}
-                onDragEnd={handleDragEnd}
+                onPointerDown={handleCardPointerDown}
                 onRotateOne={handleRotateOne}
               />
             );

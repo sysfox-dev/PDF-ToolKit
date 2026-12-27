@@ -123,12 +123,13 @@ export function TopHeader({
         </div>
       </div>
 
-      {/* Document Tab Strip */}
-      <div
-        className="shell-scroll-hidden flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1"
-        role="tablist"
-        aria-label="Open documents"
-      >
+      {/* Document Tab Strip + Pinned Open Button */}
+      <div className="flex min-w-0 flex-1 items-center gap-1">
+        <div
+          className="shell-scroll-hidden flex min-w-0 items-center gap-1 overflow-x-auto px-1"
+          role="tablist"
+          aria-label="Open documents"
+        >
         {tabs.map((tab) => {
           const isActive = tab.id === activeTabId;
           return (
@@ -181,6 +182,7 @@ export function TopHeader({
             </div>
           );
         })}
+        </div>
         {onOpenFile && (
           <button
             type="button"
@@ -188,6 +190,7 @@ export function TopHeader({
             className="shell-icon-btn h-6 w-6 shrink-0"
             title={`${t.tabs.newTab} (Ctrl+O)`}
             aria-label={t.tabs.newTab}
+            data-testid="new-tab-btn"
           >
             <Plus size={14} />
           </button>

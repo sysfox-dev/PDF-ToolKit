@@ -25,6 +25,52 @@ function toWinAnsiSafe(text: string): string {
   return text.replace(/[^\x20-\x7E\n]/g, ' ');
 }
 
+function formatOcrError(err: unknown): string {
+  let raw = '';
+  if (err instanceof Error) {
+    raw = err.message || err.name;
+  } else if (typeof err === 'string') {
+    raw = err.trim();
+  } else if (typeof ErrorEvent !== 'undefined' && err instanceof ErrorEvent) {
+    raw = err.message || 'OCR worker script error';
+  } else if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      raw = rec.message.trim();
+    } else if (typeof rec.type === 'string' && rec.type.trim()) {
+      raw = `OCR worker event error (${rec.type})`;
+    } else {
+      try {
+        const json = JSON.stringify(err);
+        raw = json && json !== '{}' ? json : String(err);
+      } catch {
+        raw = String(err);
+      }
+    }
+  } else if (err != null) {
+    raw = String(err);
+  }
+  return raw || 'OCR failed';
+}
+
+const OCR_INIT_WEIGHT = 15;
+
+function computeInitProgress(status: string | undefined, p: number): number {
+  const clamped = Math.max(0, Math.min(1, p));
+  switch (status) {
+    case 'loading tesseract core':
+      return Math.round(clamped * 5);
+    case 'initializing tesseract':
+      return Math.round(5 + clamped * 3);
+    case 'loading language traineddata':
+      return Math.round(8 + clamped * 5);
+    case 'initializing api':
+      return Math.round(13 + clamped * 2);
+    default:
+      return Math.round(clamped * OCR_INIT_WEIGHT);
+  }
+}
+
 export function OcrModal({ open = true, onClose }: OcrModalProps) {
   const locale = useAppStore((s) => s.locale);
   const tabs = useAppStore((s) => s.tabs);
@@ -89,27 +135,73 @@ export function OcrModal({ open = true, onClose }: OcrModalProps) {
       recognize: (image: HTMLCanvasElement) => Promise<{ data: { text: string } }>;
       terminate: () => Promise<unknown>;
     } | null = null;
+    let doc: Awaited<ReturnType<typeof loadPdfDocument>['promise']> | null = null;
+    let activeLoopIndex = -1;
+    let maxProgress = 0;
+
+    const updateProgress = (pct: number) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      if (clamped > maxProgress) {
+        maxProgress = clamped;
+        setProgress(clamped);
+      }
+    };
 
     try {
       // CRITICAL: lazy dynamic import so tesseract.js never enters the initial bundle!
       const tesseract = await import('tesseract.js');
-      worker = await tesseract.createWorker(lang, undefined, {
+      // tesseract.js v6 only rejects createWorker() when `action === 'load'` fails;
+      // failures in `loadLanguage`/`initialize` swallow the rejection and hang unless
+      // caught via `errorHandler`.
+      let initializing = true;
+      let rejectInit: ((reason: unknown) => void) | null = null;
+      const initFailurePromise = new Promise<never>((_resolve, reject) => {
+        rejectInit = reject;
+      });
+      const createPromise = tesseract.createWorker(lang, undefined, {
         logger: (msg: { status?: string; progress?: number }) => {
+          if (cancelRef.current) return;
           if (msg.status) {
             setStatus(msg.status);
           }
-          if (typeof msg.progress === 'number') {
-            // Sub-progress blended below inside page loop
+          if (typeof msg.progress === 'number' && Number.isFinite(msg.progress)) {
+            if (activeLoopIndex < 0) {
+              updateProgress(computeInitProgress(msg.status, msg.progress));
+            } else if (msg.status === 'recognizing text') {
+              const clamped = Math.max(0, Math.min(1, msg.progress));
+              const span = (100 - OCR_INIT_WEIGHT) / targetIndices.length;
+              updateProgress(OCR_INIT_WEIGHT + (activeLoopIndex + clamped) * span);
+            }
+          }
+        },
+        errorHandler: (err: unknown) => {
+          if (initializing && rejectInit) {
+            rejectInit(err);
           }
         },
       });
+      try {
+        worker = await Promise.race([createPromise, initFailurePromise]);
+      } finally {
+        initializing = false;
+        // Prevent unhandled rejection if createPromise settles later after race lost
+        createPromise.then(
+          (lateWorker) => {
+            if (!worker) {
+              void lateWorker.terminate().catch(() => {});
+            }
+          },
+          () => {},
+        );
+      }
 
-      const doc = await loadPdfDocument(activeTab.bytes).promise;
+      doc = await loadPdfDocument(activeTab.bytes).promise;
       const scale = dpi / 72;
       const collected: { pageIndex: number; text: string }[] = [];
 
       for (let i = 0; i < targetIndices.length; i++) {
         if (cancelRef.current) break;
+        activeLoopIndex = i;
         const pageIdx = targetIndices[i];
         setStatus(
           zh
@@ -131,10 +223,11 @@ export function OcrModal({ open = true, onClose }: OcrModalProps) {
         const out = await worker.recognize(canvas);
         collected.push({ pageIndex: pageIdx, text: out.data.text || '' });
         setResults([...collected]);
-        setProgress(Math.round(((i + 1) / targetIndices.length) * 100));
+        updateProgress(
+          OCR_INIT_WEIGHT + ((i + 1) / targetIndices.length) * (100 - OCR_INIT_WEIGHT),
+        );
       }
 
-      await doc.destroy();
       setStatus(
         cancelRef.current
           ? zh
@@ -145,10 +238,17 @@ export function OcrModal({ open = true, onClose }: OcrModalProps) {
             : `OCR completed (${collected.length} page(s))`,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'OCR failed';
+      const msg = formatOcrError(err);
       setStatus(msg);
       pushToast('error', msg);
     } finally {
+      if (doc) {
+        try {
+          await doc.destroy();
+        } catch {
+          // ignore
+        }
+      }
       if (worker) {
         try {
           await worker.terminate();
@@ -223,7 +323,7 @@ export function OcrModal({ open = true, onClose }: OcrModalProps) {
           : `Embedded invisible searchable text layer on ${results.length} page(s).`,
       );
     } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Embed failed');
+      pushToast('error', formatOcrError(err));
     } finally {
       setEmbedding(false);
     }

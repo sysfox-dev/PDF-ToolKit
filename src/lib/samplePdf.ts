@@ -232,23 +232,59 @@ export async function generateSamplePdf(): Promise<Uint8Array> {
   p3.drawText('Full Name', { x: 48, y: 716, size: 10, font: fontBold, color: ink });
   const nameField = form.createTextField('applicant.name');
   nameField.setText('Jane Doe');
-  nameField.addToPage(p3, { x: 48, y: 684, width: 240, height: 26 });
+  nameField.addToPage(p3, {
+    x: 48,
+    y: 684,
+    width: 240,
+    height: 26,
+    borderWidth: 0.75,
+    borderColor: border,
+    backgroundColor: rgb(1, 1, 1),
+  });
+  nameField.setFontSize(12);
 
   p3.drawText('Department', { x: 312, y: 716, size: 10, font: fontBold, color: ink });
   const deptField = form.createDropdown('applicant.department');
   deptField.addOptions(['Engineering', 'Design', 'Product', 'Operations', 'Legal']);
   deptField.select('Engineering');
-  deptField.addToPage(p3, { x: 312, y: 684, width: 235, height: 26 });
+  deptField.addToPage(p3, {
+    x: 312,
+    y: 684,
+    width: 235,
+    height: 26,
+    borderWidth: 0.75,
+    borderColor: border,
+    backgroundColor: rgb(1, 1, 1),
+  });
+  deptField.setFontSize(12);
 
   p3.drawText('Review Notes', { x: 48, y: 646, size: 10, font: fontBold, color: ink });
   const notesField = form.createTextField('review.notes');
   notesField.enableMultiline();
   notesField.setText('Verified layout fidelity, search performance, and local saving.');
-  notesField.addToPage(p3, { x: 48, y: 556, width: 499, height: 84 });
+  notesField.addToPage(p3, {
+    x: 48,
+    y: 556,
+    width: 499,
+    height: 84,
+    borderWidth: 0.75,
+    borderColor: border,
+    backgroundColor: rgb(1, 1, 1),
+  });
+  notesField.setFontSize(11);
 
   const approveCheck = form.createCheckBox('review.approved');
+  approveCheck.addToPage(p3, {
+    x: 48,
+    y: 514,
+    width: 16,
+    height: 16,
+    borderWidth: 1,
+    borderColor: accent,
+    backgroundColor: rgb(1, 1, 1),
+  });
   approveCheck.check();
-  approveCheck.addToPage(p3, { x: 48, y: 514, width: 16, height: 16 });
+  form.updateFieldAppearances(fontRegular);
   p3.drawText('I approve this document for local archive', {
     x: 74,
     y: 518,
