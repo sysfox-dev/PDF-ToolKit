@@ -28,6 +28,12 @@ export interface CommandAction {
 export interface AppShellProps {
   /** Primary engine label shown in status bar (e.g. "Tauri v2" / "browser-fallback") */
   engineLabel?: string;
+  /** Current app version displayed in status bar (e.g. "0.1.0") */
+  appVersion?: string;
+  /** Highlight update indicator badge when a newer version is available */
+  updateAvailable?: boolean;
+  /** Open the update/settings modal */
+  onOpenUpdateModal?: () => void;
   /** File / document actions wired by App.tsx */
   onOpenFile?: () => void;
   onDropFiles?: (files: File[]) => void;

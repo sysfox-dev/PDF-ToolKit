@@ -24,10 +24,20 @@ const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 export interface StatusBarProps {
   activeTab: PdfDocumentTab | null;
   engineLabel?: string;
+  appVersion?: string;
+  updateAvailable?: boolean;
+  onOpenUpdateModal?: () => void;
   onTogglePresentation?: () => void;
 }
 
-export function StatusBar({ activeTab, engineLabel, onTogglePresentation }: StatusBarProps) {
+export function StatusBar({
+  activeTab,
+  engineLabel,
+  appVersion,
+  updateAvailable,
+  onOpenUpdateModal,
+  onTogglePresentation,
+}: StatusBarProps) {
   const locale = useAppStore((s) => s.locale);
   const currentPage = useAppStore((s) => s.currentPage);
   const zoom = useAppStore((s) => s.zoom);
@@ -114,6 +124,30 @@ export function StatusBar({ activeTab, engineLabel, onTogglePresentation }: Stat
           <ShieldCheck size={12} style={{ color: 'var(--success)' }} />
           <span>{engineLabel ?? t.app.engineReady}</span>
         </span>
+        {appVersion && onOpenUpdateModal && (
+          <>
+            <span className="h-3 w-px" style={{ backgroundColor: 'var(--border-subtle)' }} />
+            <button
+              type="button"
+              onClick={onOpenUpdateModal}
+              className="relative flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap transition-colors hover:bg-[var(--bg-surface-hover)]"
+              style={{
+                color: updateAvailable ? 'var(--accent-text)' : 'var(--text-muted)',
+                backgroundColor: updateAvailable ? 'var(--accent-soft)' : 'transparent',
+              }}
+              title={t.updater.commandCheck}
+              data-testid="status-update-btn"
+            >
+              <span>v{appVersion}</span>
+              {updateAvailable && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                />
+              )}
+            </button>
+          </>
+        )}
         {activeTab && (
           <>
             <span className="h-3 w-px" style={{ backgroundColor: 'var(--border-subtle)' }} />

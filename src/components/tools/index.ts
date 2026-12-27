@@ -12,4 +12,7 @@ export {
 } from './ConvertExportModal';
 export { CompareView, type CompareViewProps } from './CompareView';
 export { OcrModal, type OcrModalProps } from './OcrModal';
+export { ReleaseNotesView } from './ReleaseNotesView';
+export { UpdateModal, type UpdateModalProps } from './UpdateModal';
+export { UpdatePopup, type UpdatePopupProps } from './UpdatePopup';
 export * from './toolsUtils';

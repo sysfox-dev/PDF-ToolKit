@@ -1,0 +1,171 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build & validate all artifacts without publishing a GitHub Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Version & Scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Validate repository version & tag alignment
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            node scripts/version.mjs check --tag "${TAG}"
+          else
+            node scripts/version.mjs check
+            VER="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+            TAG="v${VER}"
+          fi
+          VER="${TAG#v}"
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+      - name: Run script tests
+        run: node --test scripts/version.test.mjs
+
+  host-app:
+    name: Package Host App (win-x64)
+    needs: validate
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Ensure NSIS is available
+        shell: pwsh
+        run: |
+          $nsisPaths = @(
+            "C:\Program Files (x86)\NSIS\makensis.exe",
+            "C:\Program Files\NSIS\makensis.exe"
+          )
+          $hasNsis = [bool](Get-Command makensis -ErrorAction SilentlyContinue) -or ($nsisPaths | Where-Object { Test-Path $_ } | Select-Object -First 1)
+          if (-not $hasNsis) {
+            choco install nsis -y --no-progress
+          }
+      - run: pnpm install --frozen-lockfile
+      - name: Frontend typecheck & tests
+        run: |
+          pnpm typecheck
+          pnpm test
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --locked --lib
+      - name: Build Tauri release executable (no bundle)
+        run: pnpm tauri build --no-bundle
+      - name: Build mkpatch binary
+        working-directory: src-tauri
+        run: cargo build --locked --release --bin mkpatch
+      - name: Package binaries & delta patch
+        working-directory: src-tauri
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $extra = @()
+          try {
+            $prevTag = gh release view --json tagName --jq '.tagName' 2>$null
+            if ($prevTag -and $prevTag -match '^v(\d+\.\d+\.\d+)$') {
+              $prevVer = $Matches[1]
+              $prevExeName = "PDF-Toolkit-$prevVer-win-x64-portable.exe"
+              $prevDir = Join-Path $env:RUNNER_TEMP "prev-host"
+              New-Item -ItemType Directory -Force -Path $prevDir | Out-Null
+              gh release download $prevTag -p $prevExeName -D $prevDir 2>$null
+              $prevPath = Join-Path $prevDir $prevExeName
+              if ((Test-Path $prevPath) -and ((Get-Item $prevPath).Length -lt 64MB)) {
+                $extra = @('--prev-exe', $prevPath, '--prev-ver', $prevVer)
+              }
+            }
+          } catch {}
+          node scripts/build-release.mjs --skip-build --version "${{ needs.validate.outputs.version }}" --repo "${{ github.repository }}" @extra
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-host-win-x64
+          path: src-tauri/release/*
+
+  publish:
+    name: Create Draft GitHub Release
+    needs: [validate, host-app]
+    if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: downloaded-artifacts
+      - name: Assemble release assets & compute SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-all
+          shopt -s nullglob
+
+          cp downloaded-artifacts/release-host-win-x64/* dist-all/
+
+          node scripts/gen-latest-release.mjs \
+            --version "${{ needs.validate.outputs.version }}" \
+            --dir dist-all \
+            --repo "${{ github.repository }}" \
+            --changelog CHANGELOG.md \
+            --out dist-all/latest-release.json
+
+          (
+            cd dist-all
+            LC_ALL=C sha256sum *.exe *.patch *.json *.yml 2>/dev/null | sort -k2 > SHA256SUMS.txt
+          )
+
+          node scripts/changelog.mjs build-body \
+            --version "${{ needs.validate.outputs.version }}" \
+            --changelog CHANGELOG.md \
+            --sha256 dist-all/SHA256SUMS.txt \
+            --out /tmp/release-body.md
+
+          echo "=== Release Files ==="
+          ls -lh dist-all/
+      - name: Publish Draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.validate.outputs.tag }}
+          name: PDF-Toolkit ${{ needs.validate.outputs.tag }}
+          draft: true
+          prerelease: false
+          body_path: /tmp/release-body.md
+          generate_release_notes: true
+          files: dist-all/*

@@ -57,6 +57,9 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export function AppShell({
   engineLabel,
+  appVersion,
+  updateAvailable,
+  onOpenUpdateModal,
   onOpenFile,
   onDropFiles,
   onNewBlankPdf,
@@ -523,6 +526,18 @@ export function AppShell({
           setInspectorOpen(true);
         },
       },
+      {
+        id: 'app.updates',
+        title: t.updater.commandCheck,
+        subtitle: t.updater.commandCheckDesc,
+        group: 'tools',
+        keywords: ['update', 'upgrade', 'version', 'patch', 'mirror', '更新', '升级', '版本', '设置', '镜像'],
+        icon: <Download size={13} />,
+        onExecute: () => {
+          if (onOpenUpdateModal) onOpenUpdateModal();
+          else triggerTool('settings');
+        },
+      },
     ];
     return extraCommands ? [...base, ...extraCommands] : base;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -535,6 +550,7 @@ export function AppShell({
     onOpenDemoPdf,
     onOpenFile,
     onOpenStressTestPdf,
+    onOpenUpdateModal,
     onSave,
     perfHudVisible,
     searchOpen,
@@ -635,6 +651,9 @@ export function AppShell({
       <StatusBar
         activeTab={activeTab}
         engineLabel={engineLabel}
+        appVersion={appVersion}
+        updateAvailable={updateAvailable}
+        onOpenUpdateModal={onOpenUpdateModal}
         onTogglePresentation={onTogglePresentation}
       />
 

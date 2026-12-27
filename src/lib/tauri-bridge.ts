@@ -99,7 +99,7 @@ export async function pingEngine(): Promise<PingResponse> {
   if (isTauriEnvironment()) {
     return invokeTauri<PingResponse>('ping');
   }
-  return { status: 'ok', engine: 'browser-fallback', version: '0.1.0' };
+  return { status: 'ok', engine: 'browser-fallback', version: '1.0.0' };
 }
 
 /* ------------------------------------------------------------------ */

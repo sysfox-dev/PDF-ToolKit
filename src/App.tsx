@@ -69,8 +69,20 @@ import {
   RedactionModal,
   RedactionOverlay,
   SecurityModal,
+  UpdateModal,
+  UpdatePopup,
   WatermarkModal,
 } from '@/components/tools';
+import {
+  checkAppUpdate,
+  downloadAppUpdate,
+  formatBytesCompact,
+  getUpdateSettings,
+  installAppUpdateAndRestart,
+  saveUpdateSettings,
+  type AppSettings,
+  type HostUpdateCheckResult,
+} from '@/lib/updater';
 import {
   BookmarkPanel,
   OutlinePanel,
@@ -227,6 +239,17 @@ export function App() {
   const [engineLabel, setEngineLabel] = useState<string>(
     isTauriEnvironment() ? 'pdf-toolkit-rust' : 'browser-fallback',
   );
+  const [appVersion, setAppVersion] = useState<string>('1.0.0');
+  const [updateSettings, setUpdateSettings] = useState<AppSettings>({
+    autoCheckUpdates: true,
+    updateBaseUrl: '',
+  });
+  const [updateCheckResult, setUpdateCheckResult] = useState<HostUpdateCheckResult | null>(null);
+  const [updateStatusText, setUpdateStatusText] = useState<string>('');
+  const [updateBusy, setUpdateBusy] = useState<boolean>(false);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateStagedPath, setUpdateStagedPath] = useState<string | null>(null);
+  const [updatePopupOpen, setUpdatePopupOpen] = useState<boolean>(false);
   const [presentationMode, setPresentationMode] = useState(false);
   const [signatureModalOpen, setSignatureModalOpen] = useState(false);
   const [formDesignerMode, setFormDesignerMode] = useState(false);
@@ -263,12 +286,133 @@ export function App() {
   useEffect(() => {
     let active = true;
     void pingEngine().then((res) => {
-      if (active) setEngineLabel(`${res.engine} v${res.version}`);
+      if (active) {
+        setEngineLabel(`${res.engine} v${res.version}`);
+        setAppVersion(res.version);
+      }
     });
     return () => {
       active = false;
     };
   }, []);
+
+  const runUpdateCheck = useCallback(
+    async (silent: boolean, baseUrlOverride?: string) => {
+      if (!silent) {
+        setUpdateStatusText(locale === 'zh-CN' ? '检查中...' : 'Checking...');
+        setUpdateStagedPath(null);
+        setUpdateProgress(null);
+        setUpdateBusy(true);
+      }
+      try {
+        const res = await checkAppUpdate(baseUrlOverride);
+        setUpdateCheckResult(res);
+        setUpdateStatusText(
+          res.upToDate
+            ? locale === 'zh-CN'
+              ? `已是最新 v${res.currentVersion}`
+              : `Up to date v${res.currentVersion}`
+            : res.isDeltaPatch
+              ? locale === 'zh-CN'
+                ? `发现新版本 v${res.targetVersion}（增量补丁 ${formatBytesCompact(res.downloadSize)}）`
+                : `New version v${res.targetVersion} (delta patch ${formatBytesCompact(res.downloadSize)})`
+              : locale === 'zh-CN'
+                ? `发现新版本 v${res.targetVersion}（${formatBytesCompact(res.downloadSize)}）`
+                : `New version v${res.targetVersion} (${formatBytesCompact(res.downloadSize)})`,
+        );
+        if (!res.upToDate) {
+          setUpdatePopupOpen(true);
+        }
+      } catch (err) {
+        if (!silent) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setUpdateStatusText(msg);
+          pushToast('error', msg);
+        }
+      } finally {
+        if (!silent) {
+          setUpdateBusy(false);
+        }
+      }
+    },
+    [locale, pushToast],
+  );
+
+  // Load persisted update settings and run silent startup check after 1200ms (matches FF-PowerMeter)
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    void getUpdateSettings().then((cfg) => {
+      if (!active) return;
+      setUpdateSettings(cfg);
+      if (isTauriEnvironment() && cfg.autoCheckUpdates) {
+        timer = setTimeout(() => {
+          if (active) {
+            void runUpdateCheck(true, cfg.updateBaseUrl);
+          }
+        }, 1200);
+      }
+    });
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleDownloadUpdate = useCallback(async () => {
+    if (!updateCheckResult?.shell || updateBusy) return;
+    setUpdateBusy(true);
+    setUpdateProgress(0);
+    setUpdateStatusText(locale === 'zh-CN' ? '正在准备下载...' : 'Preparing download...');
+    try {
+      const staged = await downloadAppUpdate(
+        updateCheckResult.shell,
+        updateSettings.updateBaseUrl,
+        (payload) => {
+          setUpdateProgress(payload.percent);
+          setUpdateStatusText(payload.message);
+        },
+      );
+      setUpdateStagedPath(staged);
+      setUpdateProgress(100);
+      setUpdateStatusText(
+        locale === 'zh-CN'
+          ? '更新已就绪，点击「重启生效」'
+          : 'Update staged. Click "Restart to Apply".',
+      );
+      pushToast('success', locale === 'zh-CN' ? '更新已就绪' : 'Update ready');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateProgress(null);
+      setUpdateStatusText(msg);
+      pushToast('error', msg);
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, [locale, pushToast, updateBusy, updateCheckResult, updateSettings.updateBaseUrl]);
+
+  const handleInstallRestart = useCallback(async () => {
+    if (!updateStagedPath) return;
+    try {
+      await installAppUpdateAndRestart(updateStagedPath);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }, [pushToast, updateStagedPath]);
+
+  const handleSaveUpdateSettings = useCallback(async (next: AppSettings) => {
+    const saved = await saveUpdateSettings(next);
+    setUpdateSettings(saved);
+  }, []);
+
+  const handleResetUpdateSettings = useCallback(async () => {
+    const saved = await saveUpdateSettings({
+      ...updateSettings,
+      updateBaseUrl: '',
+    });
+    setUpdateSettings(saved);
+  }, [updateSettings]);
 
   const openBytesAsTab = useCallback(
     async (name: string, bytes: Uint8Array, filePath: string | null) => {
@@ -477,6 +621,12 @@ export function App() {
     <>
       <AppShell
         engineLabel={engineLabel}
+        appVersion={appVersion}
+        updateAvailable={Boolean(updateCheckResult && !updateCheckResult.upToDate)}
+        onOpenUpdateModal={() => {
+          setUpdatePopupOpen(false);
+          openModal('settings');
+        }}
         recentFiles={recentFiles}
         onOpenFile={handleOpenFile}
         onDropFiles={handleDropFiles}
@@ -777,6 +927,50 @@ export function App() {
           onClose={closeModal}
         />
       )}
+      {activeModal === 'settings' && (
+        <UpdateModal
+          open
+          onClose={closeModal}
+          currentVersion={appVersion}
+          settings={updateSettings}
+          checkResult={updateCheckResult}
+          statusText={updateStatusText}
+          busy={updateBusy}
+          progress={updateProgress}
+          stagedPath={updateStagedPath}
+          onCheckUpdate={() => void runUpdateCheck(false, updateSettings.updateBaseUrl)}
+          onDownloadUpdate={() => void handleDownloadUpdate()}
+          onInstallRestart={() => void handleInstallRestart()}
+          onSaveSettings={handleSaveUpdateSettings}
+          onResetSettings={handleResetUpdateSettings}
+        />
+      )}
+      <UpdatePopup
+        open={updatePopupOpen && activeModal !== 'settings' && Boolean(updateCheckResult && !updateCheckResult.upToDate)}
+        title={
+          updateCheckResult
+            ? locale === 'zh-CN'
+              ? `发现新版本 v${updateCheckResult.targetVersion}`
+              : `New version v${updateCheckResult.targetVersion}`
+            : ''
+        }
+        description={
+          updateCheckResult
+            ? updateCheckResult.isDeltaPatch
+              ? locale === 'zh-CN'
+                ? `增量补丁 ${formatBytesCompact(updateCheckResult.downloadSize)}，点击前往更新`
+                : `Delta patch ${formatBytesCompact(updateCheckResult.downloadSize)}, click to update`
+              : locale === 'zh-CN'
+                ? `安装包 ${formatBytesCompact(updateCheckResult.downloadSize)}，点击前往更新`
+                : `Installer ${formatBytesCompact(updateCheckResult.downloadSize)}, click to update`
+            : ''
+        }
+        onDismiss={() => setUpdatePopupOpen(false)}
+        onGoUpdate={() => {
+          setUpdatePopupOpen(false);
+          openModal('settings');
+        }}
+      />
       <SignatureModal
         open={signatureModalOpen}
         onClose={() => setSignatureModalOpen(false)}

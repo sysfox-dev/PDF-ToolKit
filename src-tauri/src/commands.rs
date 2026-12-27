@@ -12,6 +12,8 @@ use crate::pdf::redact::{self, RedactionRegion, RedactionReport};
 use crate::pdf::security::{self, SanitizeOptions, SanitizeReport, SecurityOptions};
 use crate::pdf::watermark::{self, BatesConfig, HeaderFooterConfig, WatermarkConfig};
 use crate::pdf::word::{self, WordConverterInfo};
+use crate::updater::{self, AppSettings, HostUpdateCheckResult, ShellAssetManifest};
+use tauri::Emitter;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PingResponse {
@@ -443,4 +445,80 @@ pub fn interleave_pdfs(
         .collect::<Result<Vec<_>, String>>()?;
     let out = pages::interleave_pdfs(&inputs, reverse_even_inputs)?;
     Ok(encode_b64(&out))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressPayload {
+    pub percent: u8,
+    pub message: String,
+}
+
+#[tauri::command]
+pub fn get_update_settings() -> Result<AppSettings, String> {
+    Ok(updater::load_settings())
+}
+
+#[tauri::command]
+pub fn save_update_settings(settings: AppSettings) -> Result<AppSettings, String> {
+    updater::save_settings(&settings)
+}
+
+#[tauri::command]
+pub async fn check_app_update(
+    update_base_url: Option<String>,
+) -> Result<HostUpdateCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = update_base_url
+            .unwrap_or_else(|| updater::load_settings().update_base_url);
+        updater::check_host_update(&base)
+    })
+    .await
+    .map_err(|e| format!("failed to join update check task: {e}"))?
+}
+
+#[tauri::command]
+pub async fn download_app_update(
+    window: tauri::Window,
+    shell: ShellAssetManifest,
+    update_base_url: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = update_base_url
+            .unwrap_or_else(|| updater::load_settings().update_base_url);
+        let mut last_pct: Option<u8> = None;
+        let mut last_msg = String::new();
+        let staged = updater::apply_shell_update(&shell, &base, |percent, message| {
+            if last_pct != Some(percent) || last_msg != message {
+                last_pct = Some(percent);
+                last_msg = message.clone();
+                let _ = window.emit(
+                    "update-progress",
+                    UpdateProgressPayload { percent, message },
+                );
+            }
+        })?;
+        Ok(staged.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("failed to join update download task: {e}"))?
+}
+
+#[tauri::command]
+pub fn install_app_update_and_restart(
+    app: tauri::AppHandle,
+    staged_path: String,
+) -> Result<(), String> {
+    let expected = updater::staged_exe_path()?;
+    if Path::new(&staged_path) != expected {
+        return Err("暂存更新文件路径无效".into());
+    }
+    updater::schedule_exe_swap_and_restart(&expected)?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    updater::open_url(&url)
 }
