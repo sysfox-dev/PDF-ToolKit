@@ -40,6 +40,7 @@ pub fn run() {
             commands::extract_markdown,
             commands::extract_pages_structured,
             commands::diff_pdfs,
+            commands::interleave_pdfs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDF-Toolkit desktop application");

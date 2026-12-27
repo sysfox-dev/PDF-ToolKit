@@ -21,6 +21,8 @@ import {
   MergeStudioModal,
   PageOrganizerView,
   SplitStudioModal,
+  estimateStitchedOutput,
+  stitchPdfPages,
 } from '@/components/organizer';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -176,5 +178,141 @@ describe('Organizer UI Components', () => {
     expect(screen.getByText('Split Studio')).toBeTruthy();
     fireEvent.click(screen.getByText('Single'));
     expect(screen.getByText('Output Preview (3 files)')).toBeTruthy();
+  });
+});
+
+describe('stitchUtils & MergeStudioModal upgrades', () => {
+  beforeEach(async () => {
+    const docA = await PDFDocument.create();
+    docA.addPage([400, 600]);
+    docA.addPage([400, 600]);
+    const bytesA = await docA.save();
+
+    const docB = await PDFDocument.create();
+    docB.addPage([300, 500]);
+    const bytesB = await docB.save();
+
+    useAppStore.setState({
+      locale: 'en-US',
+      tabs: [
+        {
+          id: 'tab-stitch-1',
+          name: 'doc-a.pdf',
+          filePath: null,
+          bytes: bytesA,
+          fileSizeBytes: bytesA.byteLength,
+          pageCount: 2,
+          geometries: [
+            { pageIndex: 0, width: 400, height: 600, rotation: 0 },
+            { pageIndex: 1, width: 400, height: 600, rotation: 0 },
+          ],
+          outlines: [],
+          metadata: { title: 'Doc A' },
+          encrypted: false,
+          dirty: false,
+          lastModified: Date.now(),
+          revision: 1,
+        },
+        {
+          id: 'tab-stitch-2',
+          name: 'doc-b.pdf',
+          filePath: null,
+          bytes: bytesB,
+          fileSizeBytes: bytesB.byteLength,
+          pageCount: 1,
+          geometries: [{ pageIndex: 0, width: 300, height: 500, rotation: 0 }],
+          outlines: [],
+          metadata: { title: 'Doc B' },
+          encrypted: false,
+          dirty: false,
+          lastModified: Date.now(),
+          revision: 1,
+        },
+      ],
+      activeTabId: 'tab-stitch-1',
+      currentPage: 1,
+    });
+  });
+
+  it('stitches blank pages vertically, horizontally, and in 2-up / 4-up grids', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([400, 600]); // blank page with no /Contents
+    doc.addPage([200, 300]); // blank page with different aspect ratio
+    doc.addPage([400, 600]);
+    const blankBytes = await doc.save();
+
+    const vertical = await stitchPdfPages([blankBytes], {
+      layout: 'vertical',
+      gapPt: 10,
+      marginPt: 20,
+      normalizeSize: true,
+    });
+    const vGeos = await loadPdfGeometries(vertical);
+    expect(vGeos).toHaveLength(1);
+    // width = 400 + 40; heights scaled to width 400 => 600 + 600 + 600 + gaps 20 + margin 40
+    expect(vGeos[0].width).toBeCloseTo(440, 1);
+    expect(vGeos[0].height).toBeCloseTo(1860, 1);
+
+    const horizontal = await stitchPdfPages([blankBytes], {
+      layout: 'horizontal',
+      gapPt: 10,
+      marginPt: 10,
+      normalizeSize: true,
+    });
+    const hGeos = await loadPdfGeometries(horizontal);
+    expect(hGeos).toHaveLength(1);
+    expect(hGeos[0].height).toBeCloseTo(620, 1);
+    expect(hGeos[0].width).toBeCloseTo(1240, 1);
+
+    const twoUp = await stitchPdfPages([blankBytes], {
+      layout: 'nup',
+      nupPreset: 2,
+      pageSize: 'a4',
+      orientation: 'landscape',
+      gapPt: 8,
+      marginPt: 12,
+      drawBorder: true,
+    });
+    const twoGeos = await loadPdfGeometries(twoUp);
+    expect(twoGeos).toHaveLength(2);
+    expect(twoGeos[0].width).toBeCloseTo(841.89, 1);
+
+    const fourUp = await stitchPdfPages([blankBytes], {
+      layout: 'nup',
+      nupPreset: 4,
+      pageSize: 'a4',
+      orientation: 'portrait',
+    });
+    const fourGeos = await loadPdfGeometries(fourUp);
+    expect(fourGeos).toHaveLength(1);
+    expect(fourGeos[0].height).toBeCloseTo(841.89, 1);
+  });
+
+  it('flags oversized vertical outputs beyond Acrobat 14400pt limit', () => {
+    const pages = Array.from({ length: 20 }, () => ({ width: 595, height: 842 }));
+    const est = estimateStitchedOutput(pages, { layout: 'vertical', gapPt: 0, marginPt: 0 });
+    expect(est.outputPages).toBe(1);
+    expect(est.exceedsAcrobatLimit).toBe(true);
+  });
+
+  it('supports open-tab quick-add, interleave toggle, and stitch mode in MergeStudioModal', () => {
+    render(createElement(MergeStudioModal, { open: true }));
+    expect(screen.getByText('Merge Studio')).toBeTruthy();
+    expect(screen.getByText('From open tabs:')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('doc-b.pdf'));
+    expect(screen.getByText('Queue (2 files, 3 input pages)')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Interleave'));
+    expect(screen.getByText('Reverse even files (duplex scan)')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Stitch Pages'));
+    expect(screen.getByText('Vertical')).toBeTruthy();
+    expect(screen.getByText('Horizontal')).toBeTruthy();
+    expect(screen.getByText('N-up Grid')).toBeTruthy();
+    expect(screen.getByText(/Output: 3 → 1 page\(s\)/)).toBeTruthy();
+
+    fireEvent.click(screen.getByText('N-up Grid'));
+    expect(screen.getByText('Pages / Sheet')).toBeTruthy();
   });
 });

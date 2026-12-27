@@ -158,7 +158,7 @@ const TOOL_GROUPS: Array<{
     titleZh: '页面与版面',
     titleEn: 'Pages & Layout',
     items: [
-      { id: 'merge', icon: Combine, titleZh: '合并 PDF', titleEn: 'Merge PDF', descZh: '多文件拖拽排序与范围合并', descEn: 'Combine multiple PDFs with range control', tint: '#2563eb' },
+      { id: 'merge', icon: Combine, titleZh: '合并与拼接 PDF', titleEn: 'Merge & Stitch PDF', descZh: '多文件合并、交替拼接与长页/N合1拼版', descEn: 'Combine, interleave & stitch pages or N-up', tint: '#2563eb' },
       { id: 'split', icon: Scissors, titleZh: '拆分 PDF', titleEn: 'Split PDF', descZh: '按范围、间隔、奇偶或单页拆分', descEn: 'Split by range, interval, odd/even, or page', tint: '#0891b2' },
       { id: 'crop', icon: Crop, titleZh: '裁剪页面', titleEn: 'Crop Pages', descZh: '可视化拖拽边距与尺寸预设', descEn: 'Interactive crop handles & page presets', tint: '#0284c7' },
       { id: 'watermark', icon: Stamp, titleZh: '水印工作室', titleEn: 'Watermark', descZh: '文字/图片水印、平铺与透明层', descEn: 'Text or image watermark with live preview', tint: '#d97706' },

@@ -3,8 +3,8 @@ use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use pdf_toolkit_lib::pdf::inspect::inspect_bytes;
 use pdf_toolkit_lib::pdf::pages::{
     crop_pages, delete_pages, duplicate_pages, extract_pages, insert_blank_page, insert_from_pdf,
-    merge_pdfs, reorder_pages, rotate_pages, set_page_boxes, split_pdf, split_pdf_by_mode,
-    PageRange, SplitMode,
+    interleave_pdfs, merge_pdfs, reorder_pages, rotate_pages, set_page_boxes, split_pdf,
+    split_pdf_by_mode, PageRange, SplitMode,
 };
 
 fn build_pdf_with_pages(labels: &[&str], media_box: [f32; 4]) -> Vec<u8> {
@@ -208,4 +208,28 @@ fn rotate_crop_and_set_page_boxes() {
     let binfo = inspect_bytes(&boxed).unwrap();
     assert_eq!(binfo.pages[1].media_box, [0.0, 0.0, 500.0, 700.0]);
     assert_eq!(binfo.pages[1].crop_box, Some([10.0, 10.0, 490.0, 690.0]));
+}
+
+#[test]
+fn interleave_pdfs_supports_unequal_counts_and_duplex_reverse() {
+    let a = build_pdf_with_pages(&["A1", "A2", "A3"], [0.0, 0.0, 612.0, 792.0]);
+    let b = build_pdf_with_pages(&["B1", "B2"], [0.0, 0.0, 612.0, 792.0]);
+
+    let normal = interleave_pdfs(&[a.clone(), b.clone()], false).expect("interleave should succeed");
+    assert_eq!(inspect_bytes(&normal).unwrap().page_count, 5);
+    assert_eq!(page_text(&normal, 0), "A1");
+    assert_eq!(page_text(&normal, 1), "B1");
+    assert_eq!(page_text(&normal, 2), "A2");
+    assert_eq!(page_text(&normal, 3), "B2");
+    assert_eq!(page_text(&normal, 4), "A3");
+
+    let b3 = build_pdf_with_pages(&["B1", "B2", "B3"], [0.0, 0.0, 612.0, 792.0]);
+    let duplex = interleave_pdfs(&[a, b3], true).expect("duplex interleave should succeed");
+    assert_eq!(inspect_bytes(&duplex).unwrap().page_count, 6);
+    assert_eq!(page_text(&duplex, 0), "A1");
+    assert_eq!(page_text(&duplex, 1), "B3");
+    assert_eq!(page_text(&duplex, 2), "A2");
+    assert_eq!(page_text(&duplex, 3), "B2");
+    assert_eq!(page_text(&duplex, 4), "A3");
+    assert_eq!(page_text(&duplex, 5), "B1");
 }

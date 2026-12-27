@@ -122,8 +122,8 @@ export const zhCN = {
     quickToolsTitle: '快捷工具',
   },
   quickTools: {
-    merge: '合并 PDF',
-    mergeDesc: '将多个文档合并为一个',
+    merge: '合并与拼接 PDF',
+    mergeDesc: '多文件合并、交替拼接与长页拼版',
     split: '拆分 PDF',
     splitDesc: '按页码或范围导出',
     compress: '压缩优化',

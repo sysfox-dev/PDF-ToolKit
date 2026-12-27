@@ -124,8 +124,8 @@ export const enUS: { [K in keyof TranslationDict]: { [P in keyof TranslationDict
     quickToolsTitle: 'Quick Tools',
   },
   quickTools: {
-    merge: 'Merge PDF',
-    mergeDesc: 'Combine multiple documents into one',
+    merge: 'Merge & Stitch',
+    mergeDesc: 'Combine, interleave & stitch pages',
     split: 'Split PDF',
     splitDesc: 'Extract pages or custom ranges',
     compress: 'Compress',

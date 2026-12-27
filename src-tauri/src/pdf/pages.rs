@@ -152,6 +152,46 @@ pub fn merge_pdfs(inputs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     save_doc(&mut merged)
 }
 
+/// Interleave pages from multiple PDFs in round-robin order (e.g. A1, B1, A2, B2, ...).
+/// When `reverse_even_inputs` is true, odd-indexed inputs (2nd, 4th, ...) are traversed in reverse
+/// order to support duplex scanner workflows.
+pub fn interleave_pdfs(inputs: &[Vec<u8>], reverse_even_inputs: bool) -> Result<Vec<u8>, String> {
+    if inputs.is_empty() {
+        return Err("interleave_pdfs requires at least one input PDF".to_string());
+    }
+    if inputs.len() == 1 {
+        return merge_pdfs(inputs);
+    }
+
+    let mut loaded: Vec<(Document, Vec<usize>)> = Vec::with_capacity(inputs.len());
+    let mut max_pages = 0usize;
+    for (idx, bytes) in inputs.iter().enumerate() {
+        let doc = Document::load_mem(bytes)
+            .map_err(|e| format!("failed to parse input PDF {idx}: {e}"))?;
+        let count = get_ordered_page_ids(&doc).len();
+        if count == 0 {
+            return Err(format!("input PDF {idx} contains no pages"));
+        }
+        let mut order: Vec<usize> = (0..count).collect();
+        if reverse_even_inputs && idx % 2 == 1 {
+            order.reverse();
+        }
+        max_pages = max_pages.max(order.len());
+        loaded.push((doc, order));
+    }
+
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    for round in 0..max_pages {
+        for (doc, order) in &loaded {
+            if let Some(&page_idx) = order.get(round) {
+                parts.push(rebuild_doc_with_page_order(doc, &[page_idx])?);
+            }
+        }
+    }
+
+    merge_pdfs(&parts)
+}
+
 /// Split a PDF into multiple PDFs according to 0-based inclusive `PageRange` entries.
 /// Chunks are generated in parallel using `rayon`.
 pub fn split_pdf(bytes: &[u8], ranges: &[PageRange]) -> Result<Vec<Vec<u8>>, String> {

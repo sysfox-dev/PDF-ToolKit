@@ -851,3 +851,40 @@ export async function diffPdfs(left: Uint8Array, right: Uint8Array): Promise<Dif
     pages,
   };
 }
+
+export async function interleavePdfs(
+  inputs: Uint8Array[],
+  reverseEvenInputs = false,
+): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    try {
+      const b64 = await invokeTauri<string>('interleave_pdfs', {
+        inputsBase64: inputs.map(bytesToBase64),
+        reverseEvenInputs,
+      });
+      return base64ToBytes(b64);
+    } catch {
+      // Fallback to pdf-lib
+    }
+  }
+  if (inputs.length === 0) {
+    throw new Error('interleavePdfs requires at least one PDF');
+  }
+  const docs = await Promise.all(inputs.map((b) => PDFDocument.load(b, { ignoreEncryption: true })));
+  const orders = docs.map((doc, idx) => {
+    const indices = doc.getPageIndices();
+    return reverseEvenInputs && idx % 2 === 1 ? [...indices].reverse() : indices;
+  });
+  const maxPages = Math.max(0, ...orders.map((o) => o.length));
+  const out = await PDFDocument.create();
+  for (let round = 0; round < maxPages; round++) {
+    for (let i = 0; i < docs.length; i++) {
+      const pageIdx = orders[i][round];
+      if (pageIdx !== undefined) {
+        const [copied] = await out.copyPages(docs[i], [pageIdx]);
+        out.addPage(copied);
+      }
+    }
+  }
+  return out.save();
+}

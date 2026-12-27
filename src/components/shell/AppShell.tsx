@@ -349,7 +349,7 @@ export function AppShell({
         title: t.quickTools.merge,
         subtitle: t.quickTools.mergeDesc,
         group: 'tools',
-        keywords: ['merge', 'combine'],
+        keywords: ['merge', 'combine', 'stitch', 'interleave', 'nup', '合并', '拼接', '拼版'],
         icon: <Combine size={13} />,
         onExecute: () => triggerTool('merge'),
       },

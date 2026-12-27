@@ -332,3 +332,16 @@ pub fn crop_pages(
     let out = pages::crop_pages(&bytes, &pages, box_rect)?;
     Ok(encode_b64(&out))
 }
+
+#[tauri::command]
+pub fn interleave_pdfs(
+    inputs_base64: Vec<String>,
+    reverse_even_inputs: bool,
+) -> Result<String, String> {
+    let inputs: Vec<Vec<u8>> = inputs_base64
+        .iter()
+        .map(|s| decode_b64(s))
+        .collect::<Result<Vec<_>, String>>()?;
+    let out = pages::interleave_pdfs(&inputs, reverse_even_inputs)?;
+    Ok(encode_b64(&out))
+}

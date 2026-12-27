@@ -504,3 +504,20 @@ export interface SearchMatch {
   snippet: string;
   rects?: PdfRect[];
 }
+
+/* ------------------------------------------------------------------ */
+/* PDF Page Stitch                                                    */
+/* ------------------------------------------------------------------ */
+
+export type PdfStitchLayout = 'vertical' | 'horizontal' | 'nup';
+
+export interface PdfStitchOptions {
+  layout: PdfStitchLayout;
+  gapPt?: number;
+  marginPt?: number;
+  normalizeSize?: boolean;
+  nupPreset?: 2 | 4 | 6 | 9;
+  pageSize?: 'a4' | 'letter' | 'a3';
+  orientation?: 'auto' | 'portrait' | 'landscape';
+  drawBorder?: boolean;
+}
