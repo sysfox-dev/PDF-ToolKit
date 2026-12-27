@@ -22,6 +22,7 @@ import {
   SplitStudioModal,
 } from '@/components/organizer';
 import { AnnotationToolbar, AnnotationsSidebar } from '@/components/annotations';
+import { HeaderFooterModal, RedactionModal, WatermarkModal } from '@/components/tools';
 import { serializePdfDocument } from '@/engine/pdfSerializer';
 import type { PageGeometry, ToolModalId } from '@/types/pdf';
 
@@ -269,6 +270,15 @@ export function App() {
       {activeModal === 'crop' && <CropBoxModal open onClose={closeModal} />}
       {activeModal === 'merge' && <MergeStudioModal open onClose={closeModal} />}
       {activeModal === 'split' && <SplitStudioModal open onClose={closeModal} />}
+      {activeModal === 'watermark' && <WatermarkModal open onClose={closeModal} />}
+      {(activeModal === 'header_footer' || activeModal === 'bates') && (
+        <HeaderFooterModal
+          open
+          initialTab={activeModal === 'bates' ? 'bates' : 'header_footer'}
+          onClose={closeModal}
+        />
+      )}
+      {activeModal === 'redact_apply' && <RedactionModal open onClose={closeModal} />}
     </>
   );
 }
