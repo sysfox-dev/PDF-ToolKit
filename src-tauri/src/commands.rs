@@ -1,7 +1,9 @@
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use serde::Serialize;
+use std::path::Path;
 
-use crate::pdf::convert::{self, ImagesToPdfOptions, PageText};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use serde::{Deserialize, Serialize};
+
+use crate::pdf::convert::{self, ImagesToPdfOptions, PageText, StitchImagesOptions};
 use crate::pdf::diff::{self, DiffResult};
 use crate::pdf::inspect::{self, InspectResult, OutlineNode, PdfMetadata};
 use crate::pdf::optimize::{self, CompressOptions, OptimizeResult};
@@ -331,6 +333,46 @@ pub fn crop_pages(
     let bytes = decode_b64(&bytes_base64)?;
     let out = pages::crop_pages(&bytes, &pages, box_rect)?;
     Ok(encode_b64(&out))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputFilePayload {
+    pub file_name: String,
+    pub bytes_base64: String,
+}
+
+#[tauri::command]
+pub async fn stitch_images_vertical(
+    images_base64: Vec<String>,
+    options: StitchImagesOptions,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let images: Vec<Vec<u8>> = images_base64
+            .iter()
+            .map(|s| decode_b64(s))
+            .collect::<Result<Vec<_>, String>>()?;
+        let out = convert::stitch_images_vertical(&images, &options)?;
+        Ok(encode_b64(&out))
+    })
+    .await
+    .map_err(|e| format!("failed to join image stitch task: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_files_to_dir(
+    dir_path: String,
+    files: Vec<OutputFilePayload>,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let decoded: Vec<(String, Vec<u8>)> = files
+            .into_iter()
+            .map(|f| Ok((f.file_name, decode_b64(&f.bytes_base64)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        convert::save_files_to_dir(Path::new(&dir_path), &decoded)
+    })
+    .await
+    .map_err(|e| format!("failed to join save files task: {e}"))?
 }
 
 #[tauri::command]

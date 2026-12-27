@@ -506,8 +506,15 @@ export interface SearchMatch {
 }
 
 /* ------------------------------------------------------------------ */
-/* PDF Page Stitch                                                    */
+/* Long-Image Stitch & PDF Page Stitch                                */
 /* ------------------------------------------------------------------ */
+
+export interface StitchImagesOptions {
+  format: 'png' | 'jpeg' | 'webp';
+  quality: number;
+  gap: number;
+  backgroundHex: string;
+}
 
 export type PdfStitchLayout = 'vertical' | 'horizontal' | 'nup';
 

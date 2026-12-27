@@ -137,7 +137,13 @@ async function loadDocumentTabFromBytes(
   };
 }
 
-const STANDALONE_MODALS = new Set<ToolModalId>(['merge', 'images_to_pdf', 'settings', 'shortcuts']);
+const STANDALONE_MODALS = new Set<ToolModalId>([
+  'merge',
+  'images_to_pdf',
+  'export_images',
+  'settings',
+  'shortcuts',
+]);
 
 interface ToolCardDef {
   id: ToolModalId;
@@ -184,7 +190,7 @@ const TOOL_GROUPS: Array<{
       { id: 'metadata', icon: Tags, titleZh: '元数据与属性', titleEn: 'Metadata', descZh: '查看技术参数并编辑文档信息', descEn: 'Inspect specs and edit document info', tint: '#0d9488' },
       { id: 'diff', icon: GitCompareArrows, titleZh: '文档对比', titleEn: 'Compare PDF', descZh: '同步滚动、像素热力图与文本差异', descEn: 'Side-by-side visual & text diff', tint: '#0f766e' },
       { id: 'ocr', icon: ScanText, titleZh: 'OCR 文字识别', titleEn: 'OCR Text', descZh: '按需加载本地识别引擎生成检索层', descEn: 'On-demand local recognition engine', tint: '#ea580c' },
-      { id: 'export_images', icon: FileOutput, titleZh: 'PDF 转图片', titleEn: 'PDF to Images', descZh: '导出 PNG / JPG / WebP 与高分打印', descEn: 'Export PNG, JPG, WebP or print', tint: '#475569' },
+      { id: 'export_images', icon: FileOutput, titleZh: 'PDF 转图片', titleEn: 'PDF to Images', descZh: '逐页导出 PNG/JPG/WebP 或合成长图', descEn: 'Export PNG/JPG/WebP or stitch a long image', tint: '#475569' },
       { id: 'images_to_pdf', icon: FileImage, titleZh: '图片转 PDF', titleEn: 'Images to PDF', descZh: '多图排序、边距与页面方向设置', descEn: 'Combine images into a multi-page PDF', tint: '#334155' },
       { id: 'export_text', icon: FileText, titleZh: '导出文本 / MD', titleEn: 'Export Text / MD', descZh: '提取纯文本或结构化 Markdown', descEn: 'Extract plain text or Markdown', tint: '#64748b' },
     ],

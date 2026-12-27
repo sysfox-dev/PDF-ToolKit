@@ -1,9 +1,12 @@
 use std::collections::HashMap;
-use std::io::Write;
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::Path;
 
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use image::{ColorType, DynamicImage, GenericImageView, ImageFormat};
+use image::codecs::jpeg::JpegEncoder;
+use image::{ColorType, DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
@@ -817,4 +820,194 @@ fn operands_to_mat(operands: &[Object]) -> Option<Mat> {
         obj_to_f64(&operands[4])?,
         obj_to_f64(&operands[5])?,
     ])
+}
+
+/* ------------------------------------------------------------------ */
+/* Vertical Long-Image Stitching & Safe Batch File Writer             */
+/* ------------------------------------------------------------------ */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StitchImagesOptions {
+    /// `"png"` | `"jpeg"` | `"webp"`
+    #[serde(default = "default_stitch_format")]
+    pub format: String,
+    /// Encoder quality hint (10..=100), used for JPEG
+    #[serde(default = "default_stitch_quality")]
+    pub quality: u8,
+    /// Vertical gap in pixels between consecutive pages
+    #[serde(default)]
+    pub gap: u32,
+    /// Background color hex string (`#RRGGBB` or `#RGB`), defaults to `#ffffff`
+    #[serde(default = "default_stitch_bg")]
+    pub background_hex: String,
+}
+
+fn default_stitch_format() -> String {
+    "png".to_string()
+}
+
+fn default_stitch_quality() -> u8 {
+    92
+}
+
+fn default_stitch_bg() -> String {
+    "#ffffff".to_string()
+}
+
+impl Default for StitchImagesOptions {
+    fn default() -> Self {
+        Self {
+            format: default_stitch_format(),
+            quality: default_stitch_quality(),
+            gap: 0,
+            background_hex: default_stitch_bg(),
+        }
+    }
+}
+
+fn parse_hex_rgb(hex: &str) -> [u8; 3] {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 3 {
+        let mut chars = clean.chars();
+        let expand = |c: Option<char>| -> u8 {
+            c.and_then(|ch| ch.to_digit(16))
+                .map(|v| (v * 17) as u8)
+                .unwrap_or(255)
+        };
+        return [expand(chars.next()), expand(chars.next()), expand(chars.next())];
+    }
+    if clean.len() >= 6 {
+        let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(255);
+        let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(255);
+        let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(255);
+        return [r, g, b];
+    }
+    [255, 255, 255]
+}
+
+/// Stitch multiple encoded images vertically into a single long image.
+pub fn stitch_images_vertical(
+    images: &[Vec<u8>],
+    options: &StitchImagesOptions,
+) -> Result<Vec<u8>, String> {
+    if images.is_empty() {
+        return Err("stitch_images_vertical requires at least one image".to_string());
+    }
+
+    let bg = parse_hex_rgb(&options.background_hex);
+    let mut decoded = Vec::with_capacity(images.len());
+    let mut max_width: u32 = 0;
+    let mut total_height: u32 = 0;
+
+    for (idx, raw) in images.iter().enumerate() {
+        let img = image::load_from_memory(raw)
+            .map_err(|e| format!("failed to decode image at index {idx}: {e}"))?;
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        if w == 0 || h == 0 {
+            return Err(format!("image at index {idx} has zero dimensions"));
+        }
+        max_width = max_width.max(w);
+        total_height = total_height
+            .checked_add(h)
+            .ok_or_else(|| "stitched image height overflow".to_string())?;
+        if idx > 0 {
+            total_height = total_height
+                .checked_add(options.gap)
+                .ok_or_else(|| "stitched image height overflow".to_string())?;
+        }
+        decoded.push(rgba);
+    }
+
+    let total_pixels = (max_width as u64).saturating_mul(total_height as u64);
+    if total_pixels > 250_000_000 {
+        return Err(
+            "合成长图尺寸过大（超过 2.5 亿像素），请降低 DPI 或减少页码范围后重试。".to_string(),
+        );
+    }
+
+    let mut canvas = RgbImage::from_pixel(max_width, total_height, Rgb(bg));
+    let mut cursor_y: u32 = 0;
+    for (idx, rgba) in decoded.iter().enumerate() {
+        let (w, h) = rgba.dimensions();
+        let offset_x = (max_width - w) / 2;
+        for y in 0..h {
+            for x in 0..w {
+                let px = rgba.get_pixel(x, y);
+                let alpha = px[3] as u32;
+                let out_px = if alpha == 255 {
+                    Rgb([px[0], px[1], px[2]])
+                } else if alpha == 0 {
+                    Rgb(bg)
+                } else {
+                    let inv = 255 - alpha;
+                    Rgb([
+                        ((px[0] as u32 * alpha + bg[0] as u32 * inv + 127) / 255) as u8,
+                        ((px[1] as u32 * alpha + bg[1] as u32 * inv + 127) / 255) as u8,
+                        ((px[2] as u32 * alpha + bg[2] as u32 * inv + 127) / 255) as u8,
+                    ])
+                };
+                canvas.put_pixel(offset_x + x, cursor_y + y, out_px);
+            }
+        }
+        cursor_y = cursor_y.saturating_add(h);
+        if idx + 1 < decoded.len() {
+            cursor_y = cursor_y.saturating_add(options.gap);
+        }
+    }
+
+    let quality = options.quality.clamp(10, 100);
+    let mut buf = Vec::new();
+    match options.format.trim().to_ascii_lowercase().as_str() {
+        "jpeg" | "jpg" => {
+            let mut encoder = JpegEncoder::new_with_quality(&mut buf, quality);
+            encoder
+                .encode_image(&DynamicImage::ImageRgb8(canvas))
+                .map_err(|e| format!("failed to encode stitched JPEG: {e}"))?;
+        }
+        "webp" => {
+            DynamicImage::ImageRgb8(canvas)
+                .write_to(&mut Cursor::new(&mut buf), ImageFormat::WebP)
+                .map_err(|e| format!("failed to encode stitched WebP: {e}"))?;
+        }
+        _ => {
+            DynamicImage::ImageRgb8(canvas)
+                .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+                .map_err(|e| format!("failed to encode stitched PNG: {e}"))?;
+        }
+    }
+    Ok(buf)
+}
+
+/// Safely write a batch of `(file_name, bytes)` entries into `dir_path`, rejecting path traversal.
+pub fn save_files_to_dir(
+    dir_path: &Path,
+    files: &[(String, Vec<u8>)],
+) -> Result<Vec<String>, String> {
+    if dir_path.as_os_str().is_empty() {
+        return Err("target directory path must not be empty".to_string());
+    }
+    fs::create_dir_all(dir_path)
+        .map_err(|e| format!("failed to create directory {}: {e}", dir_path.display()))?;
+
+    let mut written = Vec::with_capacity(files.len());
+    for (file_name, data) in files {
+        if file_name.is_empty()
+            || file_name.contains('/')
+            || file_name.contains('\\')
+            || file_name.contains("..")
+            || Path::new(file_name)
+                .file_name()
+                .and_then(|n| n.to_str())
+                != Some(file_name.as_str())
+        {
+            return Err(format!("invalid output file name: \"{file_name}\""));
+        }
+        let target = dir_path.join(file_name);
+        fs::write(&target, data)
+            .map_err(|e| format!("failed to write {}: {e}", target.display()))?;
+        written.push(target.to_string_lossy().to_string());
+    }
+    Ok(written)
 }

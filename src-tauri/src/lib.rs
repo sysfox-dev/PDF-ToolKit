@@ -40,6 +40,8 @@ pub fn run() {
             commands::extract_markdown,
             commands::extract_pages_structured,
             commands::diff_pdfs,
+            commands::stitch_images_vertical,
+            commands::save_files_to_dir,
             commands::interleave_pdfs,
         ])
         .run(tauri::generate_context!())

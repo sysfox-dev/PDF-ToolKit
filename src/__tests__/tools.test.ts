@@ -233,6 +233,10 @@ describe('T3 Tool Modals', () => {
     expect(screen.getByText('Convert & Export Hub')).toBeTruthy();
     expect(screen.getByText('Export Images')).toBeTruthy();
 
+    fireEvent.click(screen.getByText('Long Image'));
+    expect(screen.getByText('Gap (px)')).toBeTruthy();
+    expect(screen.getByText('Export Long Image')).toBeTruthy();
+
     fireEvent.click(screen.getByText('Images → PDF'));
     expect(screen.getByText('Add Images')).toBeTruthy();
 
@@ -241,6 +245,12 @@ describe('T3 Tool Modals', () => {
 
     fireEvent.click(screen.getByText('Print'));
     expect(screen.getByText('Print Document')).toBeTruthy();
+  });
+
+  it('supports standalone PDF picker when no active tab is open', () => {
+    useAppStore.setState({ tabs: [], activeTabId: null });
+    render(createElement(ConvertExportModal, { open: true, initialTab: 'pdf_to_images' }));
+    expect(screen.getByText('Choose PDF')).toBeTruthy();
   });
 });
 

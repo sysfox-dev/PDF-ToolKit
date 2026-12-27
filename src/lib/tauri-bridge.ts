@@ -12,6 +12,7 @@ import type {
   PdfMetadata,
   RedactionMark,
   SecurityOptions,
+  StitchImagesOptions,
   WatermarkConfig,
 } from '@/types/pdf';
 
@@ -850,6 +851,130 @@ export async function diffPdfs(left: Uint8Array, right: Uint8Array): Promise<Dif
     changedPages,
     pages,
   };
+}
+
+export async function pickDirectoryDialog(title?: string): Promise<string | null> {
+  if (isTauriEnvironment()) {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const selected = await open({ directory: true, multiple: false, title });
+    return typeof selected === 'string' ? selected : null;
+  }
+  return null;
+}
+
+export async function saveImageFileDialog(
+  bytes: Uint8Array,
+  suggestedName: string,
+  ext: 'png' | 'jpg' | 'webp',
+): Promise<string | null> {
+  if (isTauriEnvironment()) {
+    const { save } = await import('@tauri-apps/plugin-dialog');
+    const { writeFile } = await import('@tauri-apps/plugin-fs');
+    const targetPath = await save({
+      defaultPath: suggestedName,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    });
+    if (!targetPath) return null;
+    await writeFile(targetPath, bytes);
+    return targetPath;
+  }
+
+  const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = suggestedName;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return suggestedName;
+}
+
+export async function saveFilesToDirectory(
+  dirPath: string,
+  files: Array<{ fileName: string; bytes: Uint8Array }>,
+): Promise<string[]> {
+  if (isTauriEnvironment()) {
+    return invokeTauri<string[]>('save_files_to_dir', {
+      dirPath,
+      files: files.map((f) => ({
+        fileName: f.fileName,
+        bytesBase64: bytesToBase64(f.bytes),
+      })),
+    });
+  }
+  throw new Error('Directory batch save requires the desktop native environment.');
+}
+
+export async function stitchImagesVertical(
+  pagePngBytes: Uint8Array[],
+  options: StitchImagesOptions,
+): Promise<Uint8Array> {
+  if (isTauriEnvironment()) {
+    const b64 = await invokeTauri<string>('stitch_images_vertical', {
+      imagesBase64: pagePngBytes.map(bytesToBase64),
+      options,
+    });
+    return base64ToBytes(b64);
+  }
+
+  if (pagePngBytes.length === 0) {
+    throw new Error('No images to stitch.');
+  }
+
+  const loaded: HTMLImageElement[] = [];
+  const urls: string[] = [];
+  try {
+    for (const raw of pagePngBytes) {
+      const copy = new Uint8Array(raw.byteLength);
+      copy.set(raw);
+      const url = URL.createObjectURL(new Blob([copy], { type: 'image/png' }));
+      urls.push(url);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Failed to decode page image for stitching.'));
+        el.src = url;
+      });
+      loaded.push(img);
+    }
+
+    const gap = Math.max(0, Math.round(options.gap));
+    const maxW = Math.max(...loaded.map((i) => i.naturalWidth));
+    const totalH =
+      loaded.reduce((acc, i) => acc + i.naturalHeight, 0) + gap * Math.max(0, loaded.length - 1);
+
+    if (totalH > 16384 || maxW > 16384) {
+      throw new Error('长图尺寸超过浏览器画布上限 (16384px)，请降低 DPI、减少页码或使用桌面版。');
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, maxW);
+    canvas.height = Math.max(1, totalH);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+
+    ctx.fillStyle = options.backgroundHex || '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    let y = 0;
+    for (const img of loaded) {
+      const x = Math.floor((maxW - img.naturalWidth) / 2);
+      ctx.drawImage(img, x, y);
+      y += img.naturalHeight + gap;
+    }
+
+    const mime = `image/${options.format}` as const;
+    const blob = await new Promise<Blob | null>((res) =>
+      canvas.toBlob(res, mime, Math.min(1, Math.max(0.1, options.quality / 100))),
+    );
+    if (!blob) throw new Error('Failed to encode stitched image.');
+    return new Uint8Array(await blob.arrayBuffer());
+  } finally {
+    urls.forEach((u) => URL.revokeObjectURL(u));
+  }
 }
 
 export async function interleavePdfs(

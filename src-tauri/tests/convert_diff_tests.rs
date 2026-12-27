@@ -4,7 +4,8 @@ use image::{ImageFormat, RgbImage, RgbaImage};
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, Stream};
 use pdf_toolkit_lib::pdf::convert::{
-    extract_markdown, extract_text, images_to_pdf, images_to_pdf_with_options, ImagesToPdfOptions,
+    extract_markdown, extract_text, images_to_pdf, images_to_pdf_with_options, save_files_to_dir,
+    stitch_images_vertical, ImagesToPdfOptions, StitchImagesOptions,
 };
 use pdf_toolkit_lib::pdf::diff::diff_pdfs;
 use pdf_toolkit_lib::pdf::inspect::inspect_bytes;
@@ -182,4 +183,73 @@ fn diff_pdfs_computes_page_statuses_lines_and_word_diffs() {
     assert_eq!(diff.pages[1].status, "identical");
     assert_eq!(diff.pages[2].status, "added");
     assert_eq!(diff.pages[2].added_lines, vec!["Brand new appendix page"]);
+}
+
+#[test]
+fn stitch_images_vertical_supports_png_jpeg_webp_and_gap() {
+    let img1 = encode_rgb_image(100, 60, ImageFormat::Png);
+    let img2 = encode_rgba_png(80, 40);
+
+    let png_out = stitch_images_vertical(
+        &[img1.clone(), img2.clone()],
+        &StitchImagesOptions {
+            format: "png".to_string(),
+            quality: 92,
+            gap: 10,
+            background_hex: "#112233".to_string(),
+        },
+    )
+    .expect("PNG stitch should succeed");
+    let decoded_png = image::load_from_memory(&png_out).unwrap().to_rgb8();
+    assert_eq!(decoded_png.dimensions(), (100, 110));
+    // Gap pixel row y=65 should match background color #112233
+    assert_eq!(*decoded_png.get_pixel(50, 65), image::Rgb([0x11, 0x22, 0x33]));
+
+    let jpg_out = stitch_images_vertical(
+        &[img1.clone(), img2.clone()],
+        &StitchImagesOptions {
+            format: "jpeg".to_string(),
+            quality: 85,
+            gap: 5,
+            background_hex: "#ffffff".to_string(),
+        },
+    )
+    .expect("JPEG stitch should succeed");
+    let decoded_jpg = image::load_from_memory(&jpg_out).unwrap();
+    assert_eq!(decoded_jpg.width(), 100);
+    assert_eq!(decoded_jpg.height(), 105);
+
+    let webp_out = stitch_images_vertical(
+        &[img1, img2],
+        &StitchImagesOptions {
+            format: "webp".to_string(),
+            quality: 90,
+            gap: 0,
+            background_hex: "#ffffff".to_string(),
+        },
+    )
+    .expect("WebP stitch should succeed");
+    let decoded_webp = image::load_from_memory(&webp_out).unwrap();
+    assert_eq!(decoded_webp.width(), 100);
+    assert_eq!(decoded_webp.height(), 100);
+}
+
+#[test]
+fn save_files_to_dir_writes_safely_and_rejects_traversal() {
+    let dir = std::env::temp_dir().join(format!("pdftk-save-test-{}", uuid::Uuid::new_v4()));
+    let written = save_files_to_dir(
+        &dir,
+        &[
+            ("page-1.png".to_string(), vec![1, 2, 3]),
+            ("page-2.png".to_string(), vec![4, 5, 6]),
+        ],
+    )
+    .expect("valid filenames should save");
+    assert_eq!(written.len(), 2);
+    assert_eq!(std::fs::read(dir.join("page-1.png")).unwrap(), vec![1, 2, 3]);
+
+    assert!(save_files_to_dir(&dir, &[("../escape.png".to_string(), vec![1])]).is_err());
+    assert!(save_files_to_dir(&dir, &[("sub/file.png".to_string(), vec![1])]).is_err());
+    assert!(save_files_to_dir(&dir, &[("sub\\file.png".to_string(), vec![1])]).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -138,6 +138,8 @@ export const enUS: { [K in keyof TranslationDict]: { [P in keyof TranslationDict
     ocrDesc: 'Recognize text from scanned pages',
     diff: 'Compare PDFs',
     diffDesc: 'Inspect text differences by page',
+    pdfToImages: 'PDF to Images',
+    pdfToImagesDesc: 'Export pages or stitch a long image',
     imagesToPdf: 'Images to PDF',
     imagesToPdfDesc: 'Batch convert images into a PDF',
     exportMarkdown: 'Export Text',
