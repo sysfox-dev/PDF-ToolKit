@@ -58,6 +58,7 @@ export type ToolModalId =
   | 'metadata'
   | 'images_to_pdf'
   | 'word_to_pdf'
+  | 'files_to_pdf'
   | 'export_text'
   | 'export_markdown'
   | 'export_images'
@@ -528,6 +529,37 @@ export interface WordConvertResult {
   engineUsed: string;
   pageCount: number;
   fileSizeBytes: number;
+}
+
+export type OfficeDocKind = 'word' | 'excel' | 'ppt';
+
+export interface OfficeCategoryInfo {
+  availableEngines: string[];
+  defaultEngine: string | null;
+  details: WordEngineStatus[];
+}
+
+export interface OfficeConverterInfo {
+  word: OfficeCategoryInfo;
+  excel: OfficeCategoryInfo;
+  ppt: OfficeCategoryInfo;
+  libreofficeAvailable: boolean;
+  libreofficePath?: string | null;
+}
+
+export interface OfficeConvertResult {
+  bytes: Uint8Array;
+  engineUsed: string;
+  docKind: OfficeDocKind;
+  pageCount: number;
+  fileSizeBytes: number;
+}
+
+export interface ImagesToPdfOptions {
+  pageSize: 'fit' | 'a4' | 'letter';
+  margin: number;
+  orientation: 'auto' | 'portrait' | 'landscape';
+  jpegQuality?: number;
 }
 
 export interface StitchImagesOptions {

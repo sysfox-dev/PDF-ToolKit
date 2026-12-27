@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { useT } from '@/i18n';
+import { partitionDroppedFiles } from '@/components/tools/fileConvertUtils';
 import type { ToolModalId } from '@/types/pdf';
 import type { RecentFileEntry } from './types';
 import { formatFileSize, formatRelativeTime } from './recentFiles';
@@ -57,6 +58,7 @@ const QUICK_TOOLS: QuickToolDef[] = [
   { id: 'ocr', icon: ScanText, titleKey: 'ocr', descKey: 'ocrDesc', tint: '#dc2626' },
   { id: 'diff', icon: GitCompareArrows, titleKey: 'diff', descKey: 'diffDesc', tint: '#0d9488' },
   { id: 'export_images', icon: FileOutput, titleKey: 'pdfToImages', descKey: 'pdfToImagesDesc', tint: '#0369a1' },
+  { id: 'files_to_pdf', icon: FilePlus2, titleKey: 'filesToPdf', descKey: 'filesToPdfDesc', tint: '#2563eb' },
   { id: 'word_to_pdf', icon: FileType2, titleKey: 'wordToPdf', descKey: 'wordToPdfDesc', tint: '#1d4ed8' },
   { id: 'images_to_pdf', icon: FileImage, titleKey: 'imagesToPdf', descKey: 'imagesToPdfDesc', tint: '#4f46e5' },
   { id: 'export_markdown', icon: FileText, titleKey: 'exportMarkdown', descKey: 'exportMarkdownDesc', tint: '#475569' },
@@ -97,15 +99,13 @@ export function HomeView({
     e.preventDefault();
     setIsDragging(false);
     const files = Array.from(e.dataTransfer.files);
-    const pdfs = files.filter(
-      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
-    );
-    if (pdfs.length === 0) {
+    const { pdfs, convertibles } = partitionDroppedFiles(files);
+    if (pdfs.length === 0 && convertibles.length === 0) {
       setDropError(t.empty.invalidFile);
       return;
     }
     setDropError(null);
-    onDropFiles?.(pdfs);
+    onDropFiles?.([...pdfs, ...convertibles.map((c) => c.file)]);
   };
 
   const triggerTool = (id: ToolModalId) => {

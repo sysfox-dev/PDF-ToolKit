@@ -1011,3 +1011,41 @@ pub fn save_files_to_dir(
     }
     Ok(written)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageBuffer, Rgba};
+
+    fn make_encoded_image(format: ImageFormat) -> Vec<u8> {
+        let img = ImageBuffer::from_pixel(4, 3, Rgba([24u8, 120u8, 220u8, 255u8]));
+        let mut buf = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut buf), format)
+            .expect("encode test image");
+        buf
+    }
+
+    #[test]
+    fn converts_extended_image_formats_to_pdf() {
+        let images = vec![
+            make_encoded_image(ImageFormat::Png),
+            make_encoded_image(ImageFormat::Jpeg),
+            make_encoded_image(ImageFormat::Bmp),
+            make_encoded_image(ImageFormat::Gif),
+            make_encoded_image(ImageFormat::Tiff),
+            make_encoded_image(ImageFormat::Ico),
+        ];
+        let options = ImagesToPdfOptions {
+            page_size: "a4".to_string(),
+            margin: 18.0,
+            orientation: "auto".to_string(),
+            jpeg_quality: None,
+        };
+        let pdf_bytes = images_to_pdf_with_options(&images, &options)
+            .expect("convert extended formats to pdf");
+        assert!(pdf_bytes.starts_with(b"%PDF"));
+        let doc = Document::load_mem(&pdf_bytes).expect("parse generated pdf");
+        assert_eq!(doc.get_pages().len(), 6);
+    }
+}

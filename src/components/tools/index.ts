@@ -16,3 +16,5 @@ export { ReleaseNotesView } from './ReleaseNotesView';
 export { UpdateModal, type UpdateModalProps } from './UpdateModal';
 export { UpdatePopup, type UpdatePopupProps } from './UpdatePopup';
 export * from './toolsUtils';
+export * from './fileConvertUtils';
+export * from './textToPdf';

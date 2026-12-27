@@ -419,6 +419,15 @@ export function AppShell({
         onExecute: () => triggerTool('images_to_pdf'),
       },
       {
+        id: 'tool.files_to_pdf',
+        title: t.quickTools.filesToPdf,
+        subtitle: t.quickTools.filesToPdfDesc,
+        group: 'tools',
+        keywords: ['convert', 'word', 'excel', 'ppt', 'powerpoint', 'csv', 'txt', 'md', 'markdown', 'html', 'image', 'bmp', 'gif', 'tiff', 'svg', '文件转pdf', '转换'],
+        icon: <FilePlus2 size={13} />,
+        onExecute: () => triggerTool('files_to_pdf'),
+      },
+      {
         id: 'tool.word_to_pdf',
         title: t.quickTools.wordToPdf,
         subtitle: t.quickTools.wordToPdfDesc,

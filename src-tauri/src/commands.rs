@@ -11,7 +11,7 @@ use crate::pdf::pages::{self, PageRange, SplitMode};
 use crate::pdf::redact::{self, RedactionRegion, RedactionReport};
 use crate::pdf::security::{self, SanitizeOptions, SanitizeReport, SecurityOptions};
 use crate::pdf::watermark::{self, BatesConfig, HeaderFooterConfig, WatermarkConfig};
-use crate::pdf::word::{self, WordConverterInfo};
+use crate::pdf::word::{self, OfficeConverterInfo, WordConverterInfo};
 use crate::updater::{self, AppSettings, HostUpdateCheckResult, ShellAssetManifest};
 use tauri::Emitter;
 
@@ -352,6 +352,65 @@ pub struct WordConvertResponse {
     pub engine_used: String,
     pub page_count: usize,
     pub file_size_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficeConvertResponse {
+    pub bytes_base64: String,
+    pub engine_used: String,
+    pub doc_kind: String,
+    pub page_count: usize,
+    pub file_size_bytes: usize,
+}
+
+#[tauri::command]
+pub async fn detect_office_converters() -> Result<OfficeConverterInfo, String> {
+    tauri::async_runtime::spawn_blocking(word::detect_office_converters)
+        .await
+        .map_err(|e| format!("failed to join office converter detection task: {e}"))
+}
+
+#[tauri::command]
+pub async fn office_file_to_pdf(
+    input_path: String,
+    engine: Option<String>,
+) -> Result<OfficeConvertResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = word::convert_office_path_to_pdf(Path::new(&input_path), engine.as_deref())?;
+        let file_size_bytes = res.pdf_bytes.len();
+        Ok(OfficeConvertResponse {
+            bytes_base64: encode_b64(&res.pdf_bytes),
+            engine_used: res.engine_used,
+            doc_kind: res.doc_kind.as_str().to_string(),
+            page_count: res.page_count,
+            file_size_bytes,
+        })
+    })
+    .await
+    .map_err(|e| format!("failed to join office conversion task: {e}"))?
+}
+
+#[tauri::command]
+pub async fn office_bytes_to_pdf(
+    bytes_base64: String,
+    file_name: String,
+    engine: Option<String>,
+) -> Result<OfficeConvertResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = decode_b64(&bytes_base64)?;
+        let res = word::convert_office_bytes_to_pdf(&bytes, &file_name, engine.as_deref())?;
+        let file_size_bytes = res.pdf_bytes.len();
+        Ok(OfficeConvertResponse {
+            bytes_base64: encode_b64(&res.pdf_bytes),
+            engine_used: res.engine_used,
+            doc_kind: res.doc_kind.as_str().to_string(),
+            page_count: res.page_count,
+            file_size_bytes,
+        })
+    })
+    .await
+    .map_err(|e| format!("failed to join office conversion task: {e}"))?
 }
 
 #[tauri::command]

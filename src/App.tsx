@@ -7,6 +7,7 @@ import {
   Eraser,
   FileImage,
   FileOutput,
+  FilePlus2,
   FileText,
   FileType2,
   GitCompareArrows,
@@ -72,6 +73,10 @@ import {
   UpdateModal,
   UpdatePopup,
   WatermarkModal,
+  classifyConvertibleFile,
+  guessImageMimeType,
+  partitionDroppedFiles,
+  type PendingConvertFile,
 } from '@/components/tools';
 import {
   checkAppUpdate,
@@ -155,6 +160,7 @@ const STANDALONE_MODALS = new Set<ToolModalId>([
   'images_to_pdf',
   'export_images',
   'word_to_pdf',
+  'files_to_pdf',
   'settings',
   'shortcuts',
 ]);
@@ -205,6 +211,7 @@ const TOOL_GROUPS: Array<{
       { id: 'diff', icon: GitCompareArrows, titleZh: '文档对比', titleEn: 'Compare PDF', descZh: '同步滚动、像素热力图与文本差异', descEn: 'Side-by-side visual & text diff', tint: '#0f766e' },
       { id: 'ocr', icon: ScanText, titleZh: 'OCR 文字识别', titleEn: 'OCR Text', descZh: '按需加载本地识别引擎生成检索层', descEn: 'On-demand local recognition engine', tint: '#ea580c' },
       { id: 'export_images', icon: FileOutput, titleZh: 'PDF 转图片', titleEn: 'PDF to Images', descZh: '逐页导出 PNG/JPG/WebP 或合成长图', descEn: 'Export PNG/JPG/WebP or stitch a long image', tint: '#475569' },
+      { id: 'files_to_pdf', icon: FilePlus2, titleZh: '文件转 PDF', titleEn: 'Files to PDF', descZh: 'Word / Excel / PPT / 图片 / TXT / MD / HTML / CSV 混合批转', descEn: 'Batch convert Office, images, TXT, MD, HTML & CSV', tint: '#2563eb' },
       { id: 'word_to_pdf', icon: FileType2, titleZh: 'Word 转 PDF', titleEn: 'Word to PDF', descZh: '本地 Word / WPS / LibreOffice 批量转换', descEn: 'Batch convert docx/doc/rtf/odt locally', tint: '#1d4ed8' },
       { id: 'images_to_pdf', icon: FileImage, titleZh: '图片转 PDF', titleEn: 'Images to PDF', descZh: '多图排序、边距与页面方向设置', descEn: 'Combine images into a multi-page PDF', tint: '#334155' },
       { id: 'export_text', icon: FileText, titleZh: '导出文本 / MD', titleEn: 'Export Text / MD', descZh: '提取纯文本或结构化 Markdown', descEn: 'Extract plain text or Markdown', tint: '#64748b' },
@@ -261,6 +268,9 @@ export function App() {
     pageIndex: number;
     rects: PdfRect[];
   } | null>(null);
+  const [pendingConvertFiles, setPendingConvertFiles] = useState<PendingConvertFile[] | undefined>(
+    undefined,
+  );
   const [viewportStats, setViewportStats] = useState({
     activeDomPages: 0,
     totalPages: 0,
@@ -446,12 +456,39 @@ export function App() {
 
   const handleDropFiles = useCallback(
     async (files: File[]) => {
-      for (const file of files) {
+      const { pdfs, convertibles, unsupported } = partitionDroppedFiles(files);
+      for (const file of pdfs) {
         const bytes = new Uint8Array(await file.arrayBuffer());
         await openBytesAsTab(file.name, bytes, null);
       }
+      if (convertibles.length > 0) {
+        const queued: PendingConvertFile[] = [];
+        for (const entry of convertibles) {
+          const bytes = new Uint8Array(await entry.file.arrayBuffer());
+          const kind = classifyConvertibleFile(entry.file.name) ?? entry.kind;
+          queued.push({
+            name: entry.file.name,
+            filePath: null,
+            bytes,
+            mimeType:
+              kind === 'image'
+                ? guessImageMimeType(entry.file.name, entry.file.type || 'image/png')
+                : entry.file.type || 'text/plain',
+            kind,
+          });
+        }
+        setPendingConvertFiles(queued);
+        openModal('files_to_pdf');
+      } else if (pdfs.length === 0 && unsupported.length > 0) {
+        pushToast(
+          'warning',
+          locale === 'zh-CN'
+            ? '未识别到支持的 PDF 或可转换文件格式。'
+            : 'No supported PDF or convertible files found.',
+        );
+      }
     },
-    [openBytesAsTab],
+    [locale, openBytesAsTab, openModal, pushToast],
   );
 
   const handleNewBlankPdf = useCallback(async () => {
@@ -907,7 +944,8 @@ export function App() {
       {activeModal === 'metadata' && <MetadataModal open onClose={closeModal} />}
       {activeModal === 'diff' && <CompareView open onClose={closeModal} />}
       {activeModal === 'ocr' && <OcrModal open onClose={closeModal} />}
-      {(activeModal === 'images_to_pdf' ||
+      {(activeModal === 'files_to_pdf' ||
+        activeModal === 'images_to_pdf' ||
         activeModal === 'word_to_pdf' ||
         activeModal === 'export_text' ||
         activeModal === 'export_markdown' ||
@@ -915,16 +953,22 @@ export function App() {
         <ConvertExportModal
           open
           initialTab={
-            activeModal === 'images_to_pdf'
-              ? 'images_to_pdf'
-              : activeModal === 'word_to_pdf'
-                ? 'word_to_pdf'
-                : activeModal === 'export_images'
-                  ? 'pdf_to_images'
-                  : 'pdf_to_text'
+            activeModal === 'files_to_pdf'
+              ? 'files_to_pdf'
+              : activeModal === 'images_to_pdf'
+                ? 'images_to_pdf'
+                : activeModal === 'word_to_pdf'
+                  ? 'word_to_pdf'
+                  : activeModal === 'export_images'
+                    ? 'pdf_to_images'
+                    : 'pdf_to_text'
           }
           initialTextFormat={activeModal === 'export_markdown' ? 'md' : 'txt'}
-          onClose={closeModal}
+          initialFiles={activeModal === 'files_to_pdf' ? pendingConvertFiles : undefined}
+          onClose={() => {
+            setPendingConvertFiles(undefined);
+            closeModal();
+          }}
         />
       )}
       {activeModal === 'settings' && (

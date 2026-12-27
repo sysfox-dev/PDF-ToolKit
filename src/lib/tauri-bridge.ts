@@ -5,7 +5,11 @@ import type {
   CropBox,
   DiffResult,
   HeaderFooterConfig,
+  ImagesToPdfOptions,
   InspectResult,
+  OfficeConverterInfo,
+  OfficeConvertResult,
+  OfficeDocKind,
   OptimizeResult,
   OutlineItem,
   PageRange,
@@ -741,10 +745,22 @@ export async function applyRedactions(
 /* ------------------------------------------------------------------ */
 
 export async function imagesToPdf(imageBytesList: { bytes: Uint8Array; mimeType: string }[]): Promise<Uint8Array> {
+  return imagesToPdfWithOptions(imageBytesList, {
+    pageSize: 'fit',
+    margin: 0,
+    orientation: 'auto',
+  });
+}
+
+export async function imagesToPdfWithOptions(
+  imageBytesList: { bytes: Uint8Array; mimeType: string }[],
+  options: ImagesToPdfOptions,
+): Promise<Uint8Array> {
   if (isTauriEnvironment()) {
     try {
-      const b64 = await invokeTauri<string>('images_to_pdf', {
+      const b64 = await invokeTauri<string>('images_to_pdf_with_options', {
         imagesBase64: imageBytesList.map((i) => bytesToBase64(i.bytes)),
+        options,
       });
       return base64ToBytes(b64);
     } catch {
@@ -756,9 +772,35 @@ export async function imagesToPdf(imageBytesList: { bytes: Uint8Array; mimeType:
     const embedded =
       imgItem.mimeType === 'image/png'
         ? await doc.embedPng(imgItem.bytes)
-        : await doc.embedJpg(imgItem.bytes);
-    const page = doc.addPage([embedded.width, embedded.height]);
-    page.drawImage(embedded, { x: 0, y: 0, width: embedded.width, height: embedded.height });
+        : imgItem.mimeType === 'image/jpeg'
+          ? await doc.embedJpg(imgItem.bytes)
+          : await doc.embedPng(imgItem.bytes);
+    const imgW = embedded.width;
+    const imgH = embedded.height;
+    const margin = options.pageSize === 'fit' ? 0 : Math.max(0, options.margin);
+    let pageW = imgW + margin * 2;
+    let pageH = imgH + margin * 2;
+    if (options.pageSize !== 'fit') {
+      const baseW = options.pageSize === 'a4' ? 595.28 : 612;
+      const baseH = options.pageSize === 'a4' ? 841.89 : 792;
+      const landscape =
+        options.orientation === 'landscape' ||
+        (options.orientation === 'auto' && imgW > imgH);
+      pageW = landscape ? baseH : baseW;
+      pageH = landscape ? baseW : baseH;
+    }
+    const page = doc.addPage([pageW, pageH]);
+    const availW = Math.max(10, pageW - margin * 2);
+    const availH = Math.max(10, pageH - margin * 2);
+    const scale = Math.min(availW / imgW, availH / imgH);
+    const drawW = imgW * scale;
+    const drawH = imgH * scale;
+    page.drawImage(embedded, {
+      x: (pageW - drawW) / 2,
+      y: (pageH - drawH) / 2,
+      width: drawW,
+      height: drawH,
+    });
   }
   return doc.save();
 }
@@ -858,6 +900,136 @@ export async function diffPdfs(left: Uint8Array, right: Uint8Array): Promise<Dif
 /* ------------------------------------------------------------------ */
 /* Word Conversion, Directory Export, Image Stitch & PDF Interleave   */
 /* ------------------------------------------------------------------ */
+
+export async function openConvertibleFilesDialog(
+  multiple = true,
+  filterExtensions?: string[],
+  filterName = 'Supported Files',
+): Promise<OpenedFilePayload[]> {
+  const extensions = filterExtensions ?? [
+    'docx', 'doc', 'rtf', 'odt',
+    'xlsx', 'xls', 'xlsm', 'ods', 'csv',
+    'pptx', 'ppt', 'ppsx', 'odp',
+    'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'tif', 'tiff', 'ico', 'svg',
+    'txt', 'log', 'md', 'markdown', 'html', 'htm',
+  ];
+  if (isTauriEnvironment()) {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    const selected = await open({
+      multiple,
+      filters: [{ name: filterName, extensions }],
+    });
+    if (!selected) return [];
+    const paths = Array.isArray(selected) ? selected : [selected];
+    const results: OpenedFilePayload[] = [];
+    for (const filePath of paths) {
+      let bytes: Uint8Array = new Uint8Array(0);
+      try {
+        bytes = new Uint8Array(await readFile(filePath));
+      } catch {
+        // Keep empty bytes; Rust reads filePath directly if accessible
+      }
+      const name = filePath.split(/[\\/]/).pop() ?? 'document';
+      results.push({ name, filePath, bytes });
+    }
+    return results;
+  }
+
+  return new Promise<OpenedFilePayload[]>((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = extensions.map((e) => `.${e}`).join(',');
+    input.multiple = multiple;
+    input.onchange = async () => {
+      const files = Array.from(input.files ?? []);
+      const results = await Promise.all(
+        files.map(async (file) => ({
+          name: file.name,
+          filePath: null,
+          bytes: new Uint8Array(await file.arrayBuffer()),
+        })),
+      );
+      resolve(results);
+    };
+    input.oncancel = () => resolve([]);
+    input.click();
+  });
+}
+
+export async function detectOfficeConverters(): Promise<OfficeConverterInfo> {
+  if (isTauriEnvironment()) {
+    return invokeTauri<OfficeConverterInfo>('detect_office_converters');
+  }
+  return {
+    word: {
+      availableEngines: [],
+      defaultEngine: null,
+      details: [
+        { id: 'word', name: 'Microsoft Word', available: false, detail: '仅桌面版可用' },
+        { id: 'wps', name: 'WPS 文字', available: false, detail: '仅桌面版可用' },
+        { id: 'libreoffice', name: 'LibreOffice', available: false, detail: '仅桌面版可用' },
+      ],
+    },
+    excel: {
+      availableEngines: [],
+      defaultEngine: null,
+      details: [
+        { id: 'excel', name: 'Microsoft Excel', available: false, detail: '仅桌面版可用' },
+        { id: 'wps', name: 'WPS 表格', available: false, detail: '仅桌面版可用' },
+        { id: 'libreoffice', name: 'LibreOffice', available: false, detail: '仅桌面版可用' },
+      ],
+    },
+    ppt: {
+      availableEngines: [],
+      defaultEngine: null,
+      details: [
+        { id: 'powerpoint', name: 'Microsoft PowerPoint', available: false, detail: '仅桌面版可用' },
+        { id: 'wps', name: 'WPS 演示', available: false, detail: '仅桌面版可用' },
+        { id: 'libreoffice', name: 'LibreOffice', available: false, detail: '仅桌面版可用' },
+      ],
+    },
+    libreofficeAvailable: false,
+    libreofficePath: null,
+  };
+}
+
+export async function convertOfficeToPdf(
+  input: { filePath?: string | null; bytes?: Uint8Array; fileName: string },
+  engine?: string,
+): Promise<OfficeConvertResult> {
+  if (!isTauriEnvironment()) {
+    throw new Error('Office 文档转 PDF 需要桌面原生环境（Microsoft Office / WPS / LibreOffice）。');
+  }
+  const preferred = engine && engine !== 'auto' ? engine : null;
+  const resp = input.filePath
+    ? await invokeTauri<{
+        bytesBase64: string;
+        engineUsed: string;
+        docKind: OfficeDocKind;
+        pageCount: number;
+        fileSizeBytes: number;
+      }>('office_file_to_pdf', { inputPath: input.filePath, engine: preferred })
+    : await invokeTauri<{
+        bytesBase64: string;
+        engineUsed: string;
+        docKind: OfficeDocKind;
+        pageCount: number;
+        fileSizeBytes: number;
+      }>('office_bytes_to_pdf', {
+        bytesBase64: bytesToBase64(input.bytes ?? new Uint8Array(0)),
+        fileName: input.fileName,
+        engine: preferred,
+      });
+
+  return {
+    bytes: base64ToBytes(resp.bytesBase64),
+    engineUsed: resp.engineUsed,
+    docKind: resp.docKind,
+    pageCount: resp.pageCount,
+    fileSizeBytes: resp.fileSizeBytes,
+  };
+}
 
 export async function openWordDialog(multiple = true): Promise<OpenedFilePayload[]> {
   if (isTauriEnvironment()) {

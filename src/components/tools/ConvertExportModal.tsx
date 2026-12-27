@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PDFDocument } from 'pdf-lib';
 import {
   AlertCircle,
   ArrowDown,
@@ -9,6 +8,7 @@ import {
   Copy,
   Download,
   FileImage,
+  FilePlus2,
   FileText,
   FileType2,
   FolderOpen,
@@ -20,13 +20,17 @@ import {
 } from 'lucide-react';
 import { loadPdfDocument } from '@/lib/pdfjs';
 import {
+  convertOfficeToPdf,
   convertWordToPdf,
+  detectOfficeConverters,
   detectWordConverters,
   extractMarkdown,
   extractText,
+  imagesToPdfWithOptions,
   inspectPdf,
   isTauriEnvironment,
   mergePdfs,
+  openConvertibleFilesDialog,
   openPdfDialog,
   openWordDialog,
   pickDirectoryDialog,
@@ -38,15 +42,41 @@ import {
 } from '@/lib/tauri-bridge';
 import { loadPdfGeometries } from '@/components/organizer/organizeUtils';
 import { useAppStore } from '@/store/useAppStore';
-import type { WordConverterInfo } from '@/types/pdf';
+import type {
+  ImagesToPdfOptions,
+  OfficeConverterInfo,
+  WordConverterInfo,
+} from '@/types/pdf';
+import {
+  CONVERTIBLE_ACCEPT_ATTR,
+  IMAGE_ACCEPT_ATTR,
+  OFFICE_ACCEPT_ATTR,
+  classifyConvertibleFile,
+  guessImageMimeType,
+  isOfficeConvertibleKind,
+  isRustNativeImage,
+  kindBadgeColor,
+  kindBadgeLabel,
+  stripFileExtension,
+  type ConvertibleFileKind,
+  type PendingConvertFile,
+} from './fileConvertUtils';
+import { convertTextBytesToPdf } from './textToPdf';
 import { formatBytes, parsePageRange } from './toolsUtils';
 
-export type ConvertTab = 'pdf_to_images' | 'images_to_pdf' | 'word_to_pdf' | 'pdf_to_text' | 'print';
+export type ConvertTab =
+  | 'files_to_pdf'
+  | 'pdf_to_images'
+  | 'images_to_pdf'
+  | 'word_to_pdf'
+  | 'pdf_to_text'
+  | 'print';
 
 export interface ConvertExportModalProps {
   open?: boolean;
   initialTab?: ConvertTab;
   initialTextFormat?: 'txt' | 'md';
+  initialFiles?: PendingConvertFile[];
   onClose?: () => void;
 }
 
@@ -77,8 +107,24 @@ interface WordQueueItem {
   error?: string;
 }
 
+interface UnifiedQueueItem {
+  id: string;
+  name: string;
+  filePath: string | null;
+  bytes: Uint8Array;
+  mimeType: string;
+  kind: ConvertibleFileKind;
+  sizeBytes: number;
+  previewUrl?: string;
+  status: 'pending' | 'converting' | 'done' | 'error';
+  pageCount?: number;
+  engineUsed?: string;
+  error?: string;
+}
+
 let imgSeq = 1;
 let wordSeq = 1;
+let fileSeq = 1;
 
 const LONG_BG_PRESETS = ['#ffffff', '#f1f5f9', '#000000'] as const;
 
@@ -114,8 +160,8 @@ async function imageBytesToPng(bytes: Uint8Array, mimeType: string): Promise<Uin
       el.src = bitmapUrl;
     });
     const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
+    canvas.width = Math.max(1, img.naturalWidth || 800);
+    canvas.height = Math.max(1, img.naturalHeight || 600);
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas unavailable');
     ctx.drawImage(img, 0, 0);
@@ -125,14 +171,37 @@ async function imageBytesToPng(bytes: Uint8Array, mimeType: string): Promise<Uin
   }
 }
 
+async function prepareImageForPdf(
+  item: { name: string; bytes: Uint8Array; mimeType: string },
+): Promise<{ bytes: Uint8Array; mimeType: string }> {
+  const tauriEnv = isTauriEnvironment();
+  if (tauriEnv && isRustNativeImage(item.name)) {
+    return { bytes: item.bytes, mimeType: item.mimeType };
+  }
+  if (item.mimeType === 'image/png' || item.mimeType === 'image/jpeg') {
+    return { bytes: item.bytes, mimeType: item.mimeType };
+  }
+  const pngBytes = await imageBytesToPng(item.bytes, item.mimeType || 'image/png');
+  return { bytes: pngBytes, mimeType: 'image/png' };
+}
+
 function isSupportedWordFile(name: string): boolean {
-  return /\.(docx|doc|rtf|odt)$/i.test(name);
+  const kind = classifyConvertibleFile(name);
+  return kind === 'word' || kind === 'excel' || kind === 'ppt' || kind === 'csv';
+}
+
+function makeSafePreviewUrl(bytes: Uint8Array, mimeType: string): string | undefined {
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return undefined;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return URL.createObjectURL(new Blob([copy], { type: mimeType }));
 }
 
 export function ConvertExportModal({
   open = true,
   initialTab = 'pdf_to_images',
   initialTextFormat = 'txt',
+  initialFiles,
   onClose,
 }: ConvertExportModalProps) {
   const locale = useAppStore((s) => s.locale);
@@ -150,6 +219,18 @@ export function ConvertExportModal({
 
   const [tab, setTab] = useState<ConvertTab>(initialTab);
   const [busy, setBusy] = useState(false);
+
+  // Tab 0: Unified Files -> PDF
+  const [unifiedQueue, setUnifiedQueue] = useState<UnifiedQueueItem[]>([]);
+  const [officeInfo, setOfficeInfo] = useState<OfficeConverterInfo | null>(null);
+  const [detectingOffice, setDetectingOffice] = useState(false);
+  const [unifiedEngine, setUnifiedEngine] = useState<string>('auto');
+  const [unifiedPageSize, setUnifiedPageSize] = useState<'a4' | 'letter' | 'fit'>('a4');
+  const [unifiedOrientation, setUnifiedOrientation] = useState<'auto' | 'portrait' | 'landscape'>('auto');
+  const [unifiedMargin, setUnifiedMargin] = useState(20);
+  const unifiedFileInputRef = useRef<HTMLInputElement | null>(null);
+  const unifiedQueueRef = useRef<UnifiedQueueItem[]>([]);
+  unifiedQueueRef.current = unifiedQueue;
 
   // Tab 1: PDF -> Images (supports standalone override PDF)
   const [overridePdf, setOverridePdf] = useState<OverridePdfSource | null>(null);
@@ -192,6 +273,24 @@ export function ConvertExportModal({
     setTextFormat(initialTextFormat);
   }, [initialTab, initialTextFormat, open]);
 
+  // Seed unified queue from dropped files on HomeView
+  useEffect(() => {
+    if (!open || !initialFiles || initialFiles.length === 0) return;
+    const seeded: UnifiedQueueItem[] = initialFiles.map((f) => ({
+      id: `file-${fileSeq++}`,
+      name: f.name,
+      filePath: f.filePath,
+      bytes: f.bytes,
+      mimeType: f.mimeType,
+      kind: f.kind,
+      sizeBytes: f.bytes.byteLength,
+      previewUrl: f.kind === 'image' ? makeSafePreviewUrl(f.bytes, f.mimeType) : undefined,
+      status: 'pending',
+    }));
+    setUnifiedQueue(seeded);
+    setTab('files_to_pdf');
+  }, [open, initialFiles]);
+
   const handleClose = () => {
     if (onClose) onClose();
     else closeModal();
@@ -226,10 +325,33 @@ export function ConvertExportModal({
     };
   }, [open, tab, converterInfo]);
 
+  // Detect Office converters lazily when opening/switching to files_to_pdf tab
+  useEffect(() => {
+    if (!open || tab !== 'files_to_pdf' || officeInfo) return;
+    let mounted = true;
+    setDetectingOffice(true);
+    void detectOfficeConverters()
+      .then((info) => {
+        if (mounted) setOfficeInfo(info);
+      })
+      .catch(() => {
+        // Leave null if detection throws
+      })
+      .finally(() => {
+        if (mounted) setDetectingOffice(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [open, tab, officeInfo]);
+
   // Revoke object URLs on unmount
   useEffect(() => {
     return () => {
       imageQueueRef.current.forEach((it) => URL.revokeObjectURL(it.previewUrl));
+      unifiedQueueRef.current.forEach((it) => {
+        if (it.previewUrl) URL.revokeObjectURL(it.previewUrl);
+      });
     };
   }, []);
 
@@ -269,6 +391,288 @@ export function ConvertExportModal({
     return { width: maxW, height: totalH };
   }, [imageSourcePdf, imgTargetIndices, imgDpi, imgExportMode, longGap]);
 
+  const openPdfBytesInNewTab = async (name: string, bytes: Uint8Array) => {
+    const geometries = await loadPdfGeometries(bytes);
+    openTab({
+      id: `convpdf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      filePath: null,
+      bytes,
+      fileSizeBytes: bytes.byteLength,
+      pageCount: geometries.length,
+      geometries,
+      outlines: [],
+      metadata: { title: name },
+      encrypted: false,
+      dirty: true,
+      lastModified: Date.now(),
+      revision: 1,
+    });
+  };
+
+  /* -------------------- Unified Files -> PDF -------------------- */
+  const appendUnifiedFiles = (entries: PendingConvertFile[]) => {
+    if (entries.length === 0) return;
+    const added: UnifiedQueueItem[] = entries.map((f) => ({
+      id: `file-${fileSeq++}`,
+      name: f.name,
+      filePath: f.filePath,
+      bytes: f.bytes,
+      mimeType: f.mimeType,
+      kind: f.kind,
+      sizeBytes: f.bytes.byteLength,
+      previewUrl: f.kind === 'image' ? makeSafePreviewUrl(f.bytes, f.mimeType) : undefined,
+      status: 'pending',
+    }));
+    setUnifiedQueue((prev) => [...prev, ...added]);
+  };
+
+  const handlePickUnifiedFiles = async () => {
+    const files = await openConvertibleFilesDialog(true);
+    if (files.length === 0) return;
+    const valid: PendingConvertFile[] = [];
+    for (const f of files) {
+      const kind = classifyConvertibleFile(f.name);
+      if (!kind) continue;
+      valid.push({
+        name: f.name,
+        filePath: f.filePath,
+        bytes: f.bytes,
+        mimeType: kind === 'image' ? guessImageMimeType(f.name) : 'application/octet-stream',
+        kind,
+      });
+    }
+    appendUnifiedFiles(valid);
+  };
+
+  const handleDropUnifiedFiles = async (files: FileList | null) => {
+    if (!files) return;
+    const valid: PendingConvertFile[] = [];
+    let skipped = 0;
+    for (const file of Array.from(files)) {
+      const kind = classifyConvertibleFile(file.name) ?? (file.type.startsWith('image/') ? 'image' : null);
+      if (!kind) {
+        skipped++;
+        continue;
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      valid.push({
+        name: file.name,
+        filePath: null,
+        bytes,
+        mimeType: kind === 'image' ? guessImageMimeType(file.name, file.type || 'image/png') : file.type || 'text/plain',
+        kind,
+      });
+    }
+    if (valid.length === 0) {
+      pushToast(
+        'warning',
+        zh
+          ? '未识别到可转换的文件（支持 Word / Excel / PPT / 图片 / TXT / MD / HTML / CSV）'
+          : 'No supported convertible files found.',
+      );
+      return;
+    }
+    if (skipped > 0) {
+      pushToast(
+        'info',
+        zh ? `已忽略 ${skipped} 个不支持的文件` : `Skipped ${skipped} unsupported file(s)`,
+      );
+    }
+    appendUnifiedFiles(valid);
+  };
+
+  const moveUnifiedItem = (idx: number, delta: -1 | 1) => {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= unifiedQueue.length) return;
+    setUnifiedQueue((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const removeUnifiedItem = (id: string) => {
+    setUnifiedQueue((prev) => {
+      const target = prev.find((i) => i.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((i) => i.id !== id);
+    });
+  };
+
+  const clearUnifiedQueue = () => {
+    setUnifiedQueue((prev) => {
+      prev.forEach((i) => {
+        if (i.previewUrl) URL.revokeObjectURL(i.previewUrl);
+      });
+      return [];
+    });
+  };
+
+  const convertSingleUnifiedItem = async (
+    item: UnifiedQueueItem,
+  ): Promise<{ bytes: Uint8Array; pageCount: number; engineUsed: string }> => {
+    if (item.kind === 'image') {
+      const prepared = await prepareImageForPdf(item);
+      const pdfOpts: ImagesToPdfOptions = {
+        pageSize: unifiedPageSize,
+        orientation: unifiedOrientation,
+        margin: unifiedPageSize === 'fit' ? 0 : unifiedMargin,
+      };
+      const pdfBytes = await imagesToPdfWithOptions([prepared], pdfOpts);
+      const engineUsed =
+        isTauriEnvironment() && isRustNativeImage(item.name) ? 'rust-image' : 'canvas-pdf';
+      return { bytes: pdfBytes, pageCount: 1, engineUsed };
+    }
+
+    if (item.kind === 'csv') {
+      const excelEngines = officeInfo?.excel.availableEngines ?? [];
+      if (isTauriEnvironment() && excelEngines.length > 0 && unifiedEngine !== 'builtin') {
+        try {
+          const officeRes = await convertOfficeToPdf(
+            { filePath: item.filePath, bytes: item.bytes, fileName: item.name },
+            unifiedEngine === 'auto' ? undefined : unifiedEngine,
+          );
+          return {
+            bytes: officeRes.bytes,
+            pageCount: officeRes.pageCount,
+            engineUsed: officeRes.engineUsed,
+          };
+        } catch {
+          // Fall back to offline built-in CSV renderer
+        }
+      }
+      const res = await convertTextBytesToPdf(item.bytes, 'csv', item.name, {
+        pageSize: unifiedPageSize === 'letter' ? 'letter' : 'a4',
+        orientation: unifiedOrientation === 'landscape' ? 'landscape' : 'portrait',
+        marginPt: Math.max(24, unifiedMargin),
+      });
+      return { bytes: res.bytes, pageCount: res.pageCount, engineUsed: 'builtin-csv' };
+    }
+
+    if (item.kind === 'text' || item.kind === 'markdown' || item.kind === 'html') {
+      const res = await convertTextBytesToPdf(item.bytes, item.kind, item.name, {
+        pageSize: unifiedPageSize === 'letter' ? 'letter' : 'a4',
+        orientation: unifiedOrientation === 'landscape' ? 'landscape' : 'portrait',
+        marginPt: Math.max(28, unifiedMargin),
+      });
+      return { bytes: res.bytes, pageCount: res.pageCount, engineUsed: `builtin-${item.kind}` };
+    }
+
+    // Word / Excel / PowerPoint
+    const officeRes = await convertOfficeToPdf(
+      { filePath: item.filePath, bytes: item.bytes, fileName: item.name },
+      unifiedEngine === 'auto' || unifiedEngine === 'builtin' ? undefined : unifiedEngine,
+    );
+    return {
+      bytes: officeRes.bytes,
+      pageCount: officeRes.pageCount,
+      engineUsed: officeRes.engineUsed,
+    };
+  };
+
+  const runUnifiedConversion = async (mode: 'open' | 'save' | 'merge') => {
+    if (unifiedQueue.length === 0) return;
+
+    let batchDir: string | null = null;
+    if (mode === 'save' && unifiedQueue.length > 1 && isTauriEnvironment()) {
+      batchDir = await pickDirectoryDialog(zh ? '选择 PDF 保存目录' : 'Select PDF Output Folder');
+      if (!batchDir) return;
+    }
+
+    setBusy(true);
+    const converted: Array<{ pdfName: string; bytes: Uint8Array }> = [];
+    let failedCount = 0;
+
+    try {
+      for (const item of unifiedQueue) {
+        setUnifiedQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, status: 'converting', error: undefined } : q)),
+        );
+        try {
+          const result = await convertSingleUnifiedItem(item);
+          const pdfName = `${stripFileExtension(item.name) || 'document'}.pdf`;
+          converted.push({ pdfName, bytes: result.bytes });
+          setUnifiedQueue((prev) =>
+            prev.map((q) =>
+              q.id === item.id
+                ? {
+                    ...q,
+                    status: 'done',
+                    pageCount: result.pageCount,
+                    engineUsed: result.engineUsed,
+                  }
+                : q,
+            ),
+          );
+        } catch (err) {
+          failedCount++;
+          const msg = err instanceof Error ? err.message : String(err);
+          setUnifiedQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: msg } : q)),
+          );
+        }
+      }
+
+      if (converted.length === 0) {
+        pushToast('error', zh ? '所有文件转换失败' : 'All conversions failed.');
+        return;
+      }
+
+      if (mode === 'merge') {
+        const mergedBytes = await mergePdfs(converted.map((c) => c.bytes));
+        const mergedName =
+          converted.length === 1 ? converted[0].pdfName : 'merged-files.pdf';
+        await openPdfBytesInNewTab(mergedName, mergedBytes);
+        pushToast(
+          'success',
+          zh
+            ? `已转换并合并 ${converted.length} 个文件${failedCount ? `（失败 ${failedCount} 个）` : ''}`
+            : `Converted & merged ${converted.length} file(s)${failedCount ? ` (${failedCount} failed)` : ''}`,
+        );
+        if (failedCount === 0) handleClose();
+      } else if (mode === 'open') {
+        for (const c of converted) {
+          await openPdfBytesInNewTab(c.pdfName, c.bytes);
+        }
+        pushToast(
+          'success',
+          zh
+            ? `已转换并打开 ${converted.length} 个 PDF${failedCount ? `（失败 ${failedCount} 个）` : ''}`
+            : `Converted & opened ${converted.length} PDF(s)${failedCount ? ` (${failedCount} failed)` : ''}`,
+        );
+        if (failedCount === 0) handleClose();
+      } else {
+        if (converted.length === 1) {
+          const saved = await savePdfDialog(converted[0].bytes, converted[0].pdfName);
+          if (saved) {
+            pushToast('success', zh ? `已保存 ${converted[0].pdfName}` : `Saved ${converted[0].pdfName}`);
+          }
+        } else if (batchDir && isTauriEnvironment()) {
+          await saveFilesToDirectory(
+            batchDir,
+            converted.map((c) => ({ fileName: c.pdfName, bytes: c.bytes })),
+          );
+          pushToast(
+            'success',
+            zh
+              ? `已保存 ${converted.length} 个 PDF 到 ${batchDir}`
+              : `Saved ${converted.length} PDF(s) to ${batchDir}`,
+          );
+        } else {
+          for (const c of converted) {
+            await savePdfDialog(c.bytes, c.pdfName);
+          }
+          pushToast('success', zh ? `已下载 ${converted.length} 个 PDF` : `Downloaded ${converted.length} PDF(s)`);
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /* -------------------- PDF -> Images -------------------- */
   const loadPdfOverride = async (name: string, bytes: Uint8Array) => {
     try {
       const info = await inspectPdf(bytes);
@@ -317,7 +721,6 @@ export function ConvertExportModal({
     const qualityRatio = Math.min(1, Math.max(0.1, imgQuality / 100));
     const tauriEnv = isTauriEnvironment();
 
-    // Prompt target directory BEFORE rendering in Tauri per-page mode
     let targetDir: string | null = null;
     if (imgExportMode === 'per_page' && tauriEnv) {
       targetDir = await pickDirectoryDialog(zh ? '选择图片导出文件夹' : 'Select Image Export Folder');
@@ -415,7 +818,9 @@ export function ConvertExportModal({
   /* -------------------- Images -> PDF -------------------- */
   const handleAddImages = async (files: FileList | File[] | null) => {
     if (!files) return;
-    const arr = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    const arr = Array.from(files).filter(
+      (f) => f.type.startsWith('image/') || classifyConvertibleFile(f.name) === 'image',
+    );
     const next: ImageQueueItem[] = [];
     for (const file of arr) {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -423,7 +828,7 @@ export function ConvertExportModal({
         id: `img-${imgSeq++}`,
         name: file.name,
         bytes,
-        mimeType: file.type || 'image/png',
+        mimeType: guessImageMimeType(file.name, file.type || 'image/png'),
         previewUrl: URL.createObjectURL(file),
       });
     }
@@ -453,68 +858,15 @@ export function ConvertExportModal({
     if (imageQueue.length === 0) return;
     setBusy(true);
     try {
-      const pdfDoc = await PDFDocument.create();
-      for (const item of imageQueue) {
-        const embedded =
-          item.mimeType === 'image/png'
-            ? await pdfDoc.embedPng(item.bytes)
-            : item.mimeType === 'image/jpeg'
-              ? await pdfDoc.embedJpg(item.bytes)
-              : await pdfDoc.embedPng(await imageBytesToPng(item.bytes, item.mimeType));
-
-        const imgW = embedded.width;
-        const imgH = embedded.height;
-        const margin = pdfPageSize === 'fit' ? 0 : pdfMargin;
-
-        let pageW = imgW;
-        let pageH = imgH;
-        if (pdfPageSize !== 'fit') {
-          const baseW = pdfPageSize === 'a4' ? 595.28 : 612;
-          const baseH = pdfPageSize === 'a4' ? 841.89 : 792;
-          const landscape =
-            pdfOrientation === 'landscape' || (pdfOrientation === 'auto' && imgW > imgH);
-          pageW = landscape ? baseH : baseW;
-          pageH = landscape ? baseW : baseH;
-        }
-
-        const page = pdfDoc.addPage([pageW, pageH]);
-        const availW = Math.max(10, pageW - margin * 2);
-        const availH = Math.max(10, pageH - margin * 2);
-        const scale = Math.min(availW / imgW, availH / imgH);
-        const drawW = imgW * scale;
-        const drawH = imgH * scale;
-        page.drawImage(embedded, {
-          x: (pageW - drawW) / 2,
-          y: (pageH - drawH) / 2,
-          width: drawW,
-          height: drawH,
-        });
-      }
-
-      const outBytes = await pdfDoc.save();
+      const prepared = await Promise.all(imageQueue.map((item) => prepareImageForPdf(item)));
+      const outBytes = await imagesToPdfWithOptions(prepared, {
+        pageSize: pdfPageSize,
+        orientation: pdfOrientation,
+        margin: pdfPageSize === 'fit' ? 0 : pdfMargin,
+      });
       const outName = 'images-to-pdf.pdf';
       if (action === 'open') {
-        const pages = pdfDoc.getPages();
-        openTab({
-          id: `imgpdf-${Date.now()}`,
-          name: outName,
-          filePath: null,
-          bytes: outBytes,
-          fileSizeBytes: outBytes.byteLength,
-          pageCount: pages.length,
-          geometries: pages.map((p, i) => ({
-            pageIndex: i,
-            width: p.getWidth(),
-            height: p.getHeight(),
-            rotation: 0,
-          })),
-          outlines: [],
-          metadata: { title: outName },
-          encrypted: false,
-          dirty: true,
-          lastModified: Date.now(),
-          revision: 1,
-        });
+        await openPdfBytesInNewTab(outName, outBytes);
         pushToast('success', zh ? '已生成 PDF 并在新标签页打开' : 'Created PDF in a new tab.');
         handleClose();
       } else {
@@ -547,7 +899,12 @@ export function ConvertExportModal({
     if (!files) return;
     const valid = Array.from(files).filter((f) => isSupportedWordFile(f.name));
     if (valid.length === 0) {
-      pushToast('warning', zh ? '仅支持 .docx / .doc / .rtf / .odt 文件' : 'Only .docx / .doc / .rtf / .odt files are supported.');
+      pushToast(
+        'warning',
+        zh
+          ? '仅支持 .docx / .doc / .rtf / .odt / .xlsx / .xls / .pptx / .ppt 等 Office 文件'
+          : 'Only Office files (.docx/.doc/.rtf/.odt/.xlsx/.xls/.pptx/.ppt/.csv) are supported.',
+      );
       return;
     }
     const added: WordQueueItem[] = [];
@@ -580,25 +937,6 @@ export function ConvertExportModal({
     setWordQueue((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const openPdfBytesInNewTab = async (name: string, bytes: Uint8Array) => {
-    const geometries = await loadPdfGeometries(bytes);
-    openTab({
-      id: `wordpdf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name,
-      filePath: null,
-      bytes,
-      fileSizeBytes: bytes.byteLength,
-      pageCount: geometries.length,
-      geometries,
-      outlines: [],
-      metadata: { title: name },
-      encrypted: false,
-      dirty: true,
-      lastModified: Date.now(),
-      revision: 1,
-    });
-  };
-
   const runWordConversion = async (mode: 'open' | 'save' | 'merge') => {
     if (wordQueue.length === 0) return;
 
@@ -618,11 +956,18 @@ export function ConvertExportModal({
           prev.map((q) => (q.id === item.id ? { ...q, status: 'converting', error: undefined } : q)),
         );
         try {
-          const result = await convertWordToPdf(
-            { filePath: item.filePath, bytes: item.bytes, fileName: item.name },
-            selectedWordEngine,
-          );
-          const pdfName = `${item.name.replace(/\.(docx|doc|rtf|odt)$/i, '') || 'document'}.pdf`;
+          const kind = classifyConvertibleFile(item.name);
+          const result =
+            kind === 'word' || !kind
+              ? await convertWordToPdf(
+                  { filePath: item.filePath, bytes: item.bytes, fileName: item.name },
+                  selectedWordEngine,
+                )
+              : await convertOfficeToPdf(
+                  { filePath: item.filePath, bytes: item.bytes, fileName: item.name },
+                  selectedWordEngine,
+                );
+          const pdfName = `${stripFileExtension(item.name) || 'document'}.pdf`;
           converted.push({ pdfName, bytes: result.bytes });
           setWordQueue((prev) =>
             prev.map((q) =>
@@ -779,6 +1124,22 @@ export function ConvertExportModal({
   };
 
   const hasWordEngine = (converterInfo?.availableEngines.length ?? 0) > 0;
+  const hasOfficeDocInUnified = unifiedQueue.some(
+    (it) => it.kind === 'word' || it.kind === 'excel' || it.kind === 'ppt',
+  );
+  const unifiedOfficeReady = Boolean(
+    officeInfo &&
+      (officeInfo.word.availableEngines.length > 0 ||
+        officeInfo.excel.availableEngines.length > 0 ||
+        officeInfo.ppt.availableEngines.length > 0),
+  );
+  const unifiedHasMissingEngine =
+    !detectingOffice &&
+    officeInfo !== null &&
+    unifiedQueue.some((it) => {
+      if (!isOfficeConvertibleKind(it.kind) || it.kind === 'csv') return false;
+      return officeInfo[it.kind].availableEngines.length === 0;
+    });
 
   return (
     <div
@@ -792,7 +1153,7 @@ export function ConvertExportModal({
         role="dialog"
         aria-modal="true"
         aria-label={zh ? '格式转换与导出中心' : 'Convert & Export Hub'}
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border"
+        className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -808,17 +1169,21 @@ export function ConvertExportModal({
           <div>
             <h2 className="text-sm font-semibold">{zh ? '转换与导出中心' : 'Convert & Export Hub'}</h2>
             <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {tab === 'word_to_pdf'
+              {tab === 'files_to_pdf'
                 ? zh
-                  ? '本地 Word / WPS / LibreOffice 转换队列'
-                  : 'Local Word / WPS / LibreOffice conversion queue'
-                : tab === 'pdf_to_images' && imageSourcePdf
-                  ? `${imageSourcePdf.name} · ${imageSourcePdf.pageCount} ${zh ? '页' : 'pages'}`
-                  : activeTab
-                    ? `${activeTab.name} · ${activeTab.pageCount} ${zh ? '页' : 'pages'}`
-                    : zh
-                      ? '选择文件即可开始转换'
-                      : 'Select files to start converting'}
+                  ? '统一批量转换：Word / Excel / PPT / 图片 / TXT / Markdown / HTML / CSV → PDF'
+                  : 'Unified batch queue: Word / Excel / PPT / Images / TXT / MD / HTML / CSV → PDF'
+                : tab === 'word_to_pdf'
+                  ? zh
+                    ? '本地 Word / WPS / LibreOffice 转换队列'
+                    : 'Local Word / WPS / LibreOffice conversion queue'
+                  : tab === 'pdf_to_images' && imageSourcePdf
+                    ? `${imageSourcePdf.name} · ${imageSourcePdf.pageCount} ${zh ? '页' : 'pages'}`
+                    : activeTab
+                      ? `${activeTab.name} · ${activeTab.pageCount} ${zh ? '页' : 'pages'}`
+                      : zh
+                        ? '选择文件即可开始转换'
+                        : 'Select files to start converting'}
             </p>
           </div>
           <button
@@ -832,13 +1197,14 @@ export function ConvertExportModal({
           </button>
         </div>
 
-        {/* 5 Tabs */}
+        {/* 6 Tabs */}
         <div className="border-b px-5 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
           <div
-            className="grid grid-cols-2 gap-1 rounded-xl p-1 sm:grid-cols-5"
+            className="grid grid-cols-2 gap-1 rounded-xl p-1 sm:grid-cols-3 lg:grid-cols-6"
             style={{ backgroundColor: 'var(--bg-input)' }}
           >
             {([
+              ['files_to_pdf', zh ? '文件 → PDF' : 'Files → PDF', FilePlus2],
               ['pdf_to_images', zh ? 'PDF → 图片' : 'PDF → Images', FileImage],
               ['images_to_pdf', zh ? '图片 → PDF' : 'Images → PDF', ImagePlus],
               ['word_to_pdf', zh ? 'Word → PDF' : 'Word → PDF', FileType2],
@@ -864,7 +1230,332 @@ export function ConvertExportModal({
         </div>
 
         {/* Body */}
-        <div className="flex min-h-[280px] flex-1 flex-col gap-4 overflow-auto p-5">
+        <div className="flex min-h-[290px] flex-1 flex-col gap-4 overflow-auto p-5">
+          {/* Tab 0: Unified Files -> PDF */}
+          {tab === 'files_to_pdf' && (
+            <div className="flex flex-col gap-3 text-xs">
+              {/* Local engine summary bar */}
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {zh ? '本地引擎:' : 'Engines:'}
+                  </span>
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]"
+                    style={{
+                      borderColor: 'var(--success)',
+                      color: 'var(--success)',
+                      backgroundColor: 'var(--bg-surface)',
+                    }}
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--success)' }} />
+                    {zh ? '图片 / TXT / MD / HTML / CSV' : 'Images / TXT / MD / HTML / CSV'}
+                  </span>
+                  {detectingOffice ? (
+                    <span className="inline-flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                      <Loader2 size={12} className="animate-spin" />
+                      {zh ? '检测 Office…' : 'Detecting Office…'}
+                    </span>
+                  ) : (
+                    ([
+                      ['Word', officeInfo?.word.availableEngines.length ?? 0],
+                      ['Excel', officeInfo?.excel.availableEngines.length ?? 0],
+                      ['PPT', officeInfo?.ppt.availableEngines.length ?? 0],
+                      ['LibreOffice', officeInfo?.libreofficeAvailable ? 1 : 0],
+                    ] as const).map(([label, count]) => (
+                      <span
+                        key={label}
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]"
+                        style={{
+                          borderColor: count > 0 ? 'var(--success)' : 'var(--border-subtle)',
+                          color: count > 0 ? 'var(--success)' : 'var(--text-muted)',
+                          backgroundColor: 'var(--bg-surface)',
+                        }}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{
+                            backgroundColor: count > 0 ? 'var(--success)' : 'var(--text-muted)',
+                          }}
+                        />
+                        {label}
+                      </span>
+                    ))
+                  )}
+                </div>
+
+                <select
+                  value={unifiedEngine}
+                  onChange={(e) => setUnifiedEngine(e.target.value)}
+                  aria-label={zh ? '选择转换引擎' : 'Select conversion engine'}
+                  className="rounded-lg border px-2 py-1 text-[11px] outline-none"
+                  style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-default)' }}
+                >
+                  <option value="auto">{zh ? '自动选择' : 'Auto'}</option>
+                  {unifiedOfficeReady && (
+                    <>
+                      <option value="msoffice">Microsoft Office</option>
+                      <option value="wps">WPS Office</option>
+                    </>
+                  )}
+                  {officeInfo?.libreofficeAvailable && (
+                    <option value="libreoffice">LibreOffice</option>
+                  )}
+                  <option value="builtin">{zh ? '仅内置离线渲染（CSV/文本）' : 'Built-in Offline (CSV/Text)'}</option>
+                </select>
+              </div>
+
+              {unifiedHasMissingEngine && (
+                <div
+                  className="flex items-center gap-2 rounded-lg border px-3 py-2 text-[11px]"
+                  style={{
+                    borderColor: 'var(--warning)',
+                    backgroundColor: 'rgba(217, 119, 6, 0.08)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <AlertCircle size={14} style={{ color: 'var(--warning)' }} />
+                  <span>
+                    {zh
+                      ? '队列中的部分 Office 文档未检测到对应的本地引擎（需安装 Microsoft Office、WPS 或 LibreOffice，且仅在桌面端原生环境可用）。图片与 TXT/MD/HTML/CSV 仍可直接离线转换。'
+                      : 'No local Office engine detected for some queued documents. Install Microsoft Office, WPS, or LibreOffice on desktop. Images and TXT/MD/HTML/CSV still convert offline.'}
+                  </span>
+                </div>
+              )}
+
+              {/* Shared page options */}
+              <div className="grid grid-cols-3 gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className="font-medium">{zh ? '页面尺寸' : 'Page Size'}</span>
+                  <select
+                    value={unifiedPageSize}
+                    onChange={(e) => setUnifiedPageSize(e.target.value as 'a4' | 'letter' | 'fit')}
+                    className="rounded-lg border px-2 py-1.5 outline-none"
+                    style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-default)' }}
+                  >
+                    <option value="a4">A4</option>
+                    <option value="letter">Letter</option>
+                    <option value="fit">{zh ? '适应图片（仅图片）' : 'Fit (images)'}</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="font-medium">{zh ? '方向' : 'Orientation'}</span>
+                  <select
+                    value={unifiedOrientation}
+                    onChange={(e) =>
+                      setUnifiedOrientation(e.target.value as 'auto' | 'portrait' | 'landscape')
+                    }
+                    disabled={unifiedPageSize === 'fit'}
+                    className="rounded-lg border px-2 py-1.5 outline-none disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-default)' }}
+                  >
+                    <option value="auto">{zh ? '自动' : 'Auto'}</option>
+                    <option value="portrait">{zh ? '纵向' : 'Portrait'}</option>
+                    <option value="landscape">{zh ? '横向' : 'Landscape'}</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="font-medium">{zh ? '边距 (pt)' : 'Margin (pt)'}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    disabled={unifiedPageSize === 'fit'}
+                    value={unifiedMargin}
+                    onChange={(e) => setUnifiedMargin(Number(e.target.value) || 0)}
+                    className="rounded-lg border px-2 py-1.5 tabular-nums outline-none disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-default)' }}
+                  />
+                </label>
+              </div>
+
+              <input
+                ref={unifiedFileInputRef}
+                type="file"
+                accept={CONVERTIBLE_ACCEPT_ATTR}
+                multiple
+                onChange={(e) => void handleDropUnifiedFiles(e.target.files)}
+                className="hidden"
+              />
+
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  void handleDropUnifiedFiles(e.dataTransfer.files);
+                }}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed px-4 py-3"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-default)' }}
+              >
+                <span style={{ color: 'var(--text-muted)' }}>
+                  {zh
+                    ? '拖放 Word / Excel / PPT / 图片 (PNG/JPG/WebP/BMP/GIF/TIFF/ICO/SVG) / TXT / MD / HTML / CSV'
+                    : 'Drop Word / Excel / PPT / Images (PNG/JPG/WebP/BMP/GIF/TIFF/ICO/SVG) / TXT / MD / HTML / CSV'}
+                </span>
+                <div className="flex items-center gap-2">
+                  {unifiedQueue.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={clearUnifiedQueue}
+                      className="rounded-lg border px-2.5 py-1 text-[11px] disabled:opacity-40"
+                      style={{ borderColor: 'var(--border-default)', color: 'var(--text-muted)' }}
+                    >
+                      {zh ? '清空队列' : 'Clear'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isTauriEnvironment()
+                        ? void handlePickUnifiedFiles()
+                        : unifiedFileInputRef.current?.click()
+                    }
+                    className="flex items-center gap-1.5 rounded-lg border px-3 py-1 font-medium"
+                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-default)' }}
+                  >
+                    <FilePlus2 size={13} />
+                    {zh ? '添加文件' : 'Add Files'}
+                  </button>
+                </div>
+              </div>
+
+              {unifiedQueue.length > 0 && (
+                <div className="flex max-h-56 flex-col gap-1.5 overflow-auto">
+                  {unifiedQueue.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center gap-2.5 rounded-lg border px-2.5 py-2"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-elevated)',
+                        borderColor:
+                          item.status === 'error' ? 'var(--danger)' : 'var(--border-subtle)',
+                      }}
+                    >
+                      {item.previewUrl ? (
+                        <img
+                          src={item.previewUrl}
+                          alt={item.name}
+                          className="h-9 w-9 shrink-0 rounded border object-cover"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        />
+                      ) : (
+                        <span
+                          className="flex h-9 w-11 shrink-0 items-center justify-center rounded text-[10px] font-semibold text-white"
+                          style={{ backgroundColor: kindBadgeColor(item.kind) }}
+                        >
+                          {kindBadgeLabel(item.kind, zh)}
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate font-medium">{item.name}</span>
+                          {item.previewUrl && (
+                            <span
+                              className="shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-medium text-white"
+                              style={{ backgroundColor: kindBadgeColor(item.kind) }}
+                            >
+                              {kindBadgeLabel(item.kind, zh)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          {item.sizeBytes > 0 && (
+                            <span className="tabular-nums">{formatBytes(item.sizeBytes)}</span>
+                          )}
+                          {item.status === 'pending' && <span>{zh ? '待转换' : 'Pending'}</span>}
+                          {item.status === 'converting' && (
+                            <span className="inline-flex items-center gap-1" style={{ color: 'var(--accent)' }}>
+                              <Loader2 size={10} className="animate-spin" />
+                              {zh ? '转换中…' : 'Converting…'}
+                            </span>
+                          )}
+                          {item.status === 'done' && (
+                            <span className="inline-flex items-center gap-1" style={{ color: 'var(--success)' }}>
+                              <CheckCircle2 size={10} />
+                              {zh
+                                ? `已完成 · ${item.pageCount ?? 1} 页 (${item.engineUsed ?? ''})`
+                                : `Done · ${item.pageCount ?? 1} p (${item.engineUsed ?? ''})`}
+                            </span>
+                          )}
+                          {item.status === 'error' && (
+                            <span className="truncate" style={{ color: 'var(--danger)' }} title={item.error}>
+                              {item.error ?? (zh ? '转换失败' : 'Failed')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={idx === 0 || busy}
+                        onClick={() => moveUnifiedItem(idx, -1)}
+                        className="rounded p-1 disabled:opacity-30"
+                        aria-label="Move up"
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === unifiedQueue.length - 1 || busy}
+                        onClick={() => moveUnifiedItem(idx, 1)}
+                        className="rounded p-1 disabled:opacity-30"
+                        aria-label="Move down"
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => removeUnifiedItem(item.id)}
+                        className="rounded p-1 disabled:opacity-30"
+                        style={{ color: 'var(--danger)' }}
+                        aria-label="Remove file"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={unifiedQueue.length === 0 || busy || (hasOfficeDocInUnified && unifiedHasMissingEngine)}
+                  onClick={() => void runUnifiedConversion('open')}
+                  className="flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 font-medium disabled:opacity-40"
+                  style={{ borderColor: 'var(--border-default)' }}
+                >
+                  <FolderOpen size={13} />
+                  {zh ? '转换并打开' : 'Convert & Open'}
+                </button>
+                <button
+                  type="button"
+                  disabled={unifiedQueue.length === 0 || busy || (hasOfficeDocInUnified && unifiedHasMissingEngine)}
+                  onClick={() => void runUnifiedConversion('save')}
+                  className="flex items-center gap-1.5 rounded-lg px-4 py-1.5 font-medium text-white disabled:opacity-40"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  <Download size={13} />
+                  {busy ? (zh ? '转换中…' : 'Converting…') : zh ? '转换并保存' : 'Convert & Save'}
+                </button>
+                <button
+                  type="button"
+                  disabled={unifiedQueue.length < 2 || busy || (hasOfficeDocInUnified && unifiedHasMissingEngine)}
+                  onClick={() => void runUnifiedConversion('merge')}
+                  className="flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 font-medium disabled:opacity-40"
+                  style={{ borderColor: 'var(--border-default)' }}
+                >
+                  <Combine size={13} />
+                  {zh ? '转换并合并为一个 PDF' : 'Convert & Merge'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Tab 1: PDF -> Images (standalone capable + long image stitch) */}
           {tab === 'pdf_to_images' && (
             <div
@@ -1171,7 +1862,7 @@ export function ConvertExportModal({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                accept={IMAGE_ACCEPT_ATTR}
                 multiple
                 onChange={(e) => void handleAddImages(e.target.files)}
                 className="hidden"
@@ -1187,7 +1878,9 @@ export function ConvertExportModal({
                 style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-default)' }}
               >
                 <span style={{ color: 'var(--text-muted)' }}>
-                  {zh ? '拖放 PNG/JPG/WebP 图片到此处' : 'Drop PNG / JPG / WebP images here'}
+                  {zh
+                    ? '拖放 PNG / JPG / WebP / BMP / GIF / TIFF / ICO / SVG 图片到此处'
+                    : 'Drop PNG / JPG / WebP / BMP / GIF / TIFF / ICO / SVG images here'}
                 </span>
                 <button
                   type="button"
@@ -1361,7 +2054,7 @@ export function ConvertExportModal({
               <input
                 ref={wordFileInputRef}
                 type="file"
-                accept=".docx,.doc,.rtf,.odt"
+                accept={OFFICE_ACCEPT_ATTR}
                 multiple
                 onChange={(e) => void handleDropWordFiles(e.target.files)}
                 className="hidden"
@@ -1378,8 +2071,8 @@ export function ConvertExportModal({
               >
                 <span style={{ color: 'var(--text-muted)' }}>
                   {zh
-                    ? '拖放 .docx / .doc / .rtf / .odt 文件到此处，支持批量转换'
-                    : 'Drop .docx / .doc / .rtf / .odt files here for batch conversion'}
+                    ? '拖放 .docx / .doc / .rtf / .odt（也支持 .xlsx / .pptx / .csv）批量转换'
+                    : 'Drop .docx / .doc / .rtf / .odt (also .xlsx / .pptx / .csv) for batch conversion'}
                 </span>
                 <button
                   type="button"

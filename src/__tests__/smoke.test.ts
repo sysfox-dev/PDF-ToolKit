@@ -40,6 +40,6 @@ describe('PDF-Toolkit scaffold smoke tests', () => {
       render(React.createElement(App));
     });
     expect(screen.getByText('PDF-Toolkit')).toBeTruthy();
-    expect(screen.getByText('打开或拖入 PDF 文档')).toBeTruthy();
+    expect(screen.getByText('打开或拖入 PDF / 其他可转换文件')).toBeTruthy();
   });
 });
