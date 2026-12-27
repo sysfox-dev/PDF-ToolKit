@@ -4,6 +4,7 @@ use serde::Serialize;
 use crate::pdf::inspect::{self, InspectResult, OutlineNode, PdfMetadata};
 use crate::pdf::optimize::{self, CompressOptions, OptimizeResult};
 use crate::pdf::pages::{self, PageRange, SplitMode};
+use crate::pdf::security::{self, SanitizeOptions, SanitizeReport, SecurityOptions};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PingResponse {
@@ -168,6 +169,47 @@ pub fn optimize_pdf(
     Ok(OptimizeResponse {
         bytes_base64: encode_b64(&out),
         result,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SanitizeResponse {
+    pub bytes_base64: String,
+    pub report: SanitizeReport,
+}
+
+#[tauri::command]
+pub fn encrypt_pdf(bytes_base64: String, options: SecurityOptions) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = security::encrypt_pdf(&bytes, &options)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn decrypt_pdf(bytes_base64: String, password: String) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = security::decrypt_pdf(&bytes, &password)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn sanitize_pdf(bytes_base64: String) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = security::sanitize_pdf(&bytes)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn sanitize_pdf_with_options(
+    bytes_base64: String,
+    options: SanitizeOptions,
+) -> Result<SanitizeResponse, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let (out, report) = security::sanitize_pdf_with_options(&bytes, &options)?;
+    Ok(SanitizeResponse {
+        bytes_base64: encode_b64(&out),
+        report,
     })
 }
 
