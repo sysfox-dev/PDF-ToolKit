@@ -4,6 +4,12 @@ import { useAppStore } from '@/store/useAppStore';
 import { useT } from '@/i18n';
 import { generateSamplePdf } from '@/lib/samplePdf';
 import { inspectPdf, isTauriEnvironment, openPdfDialog, pingEngine } from '@/lib/tauri-bridge';
+import {
+  CropBoxModal,
+  MergeStudioModal,
+  PageOrganizerView,
+  SplitStudioModal,
+} from '@/components/organizer';
 import type { AppMode, ReadingTheme } from '@/types/pdf';
 
 const MODES: AppMode[] = ['view', 'annotate', 'edit', 'forms', 'organize', 'tools'];
@@ -20,6 +26,9 @@ export function App() {
   const openTab = useAppStore((s) => s.openTab);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const closeTab = useAppStore((s) => s.closeTab);
+  const activeModal = useAppStore((s) => s.activeModal);
+  const openModal = useAppStore((s) => s.openModal);
+  const closeModal = useAppStore((s) => s.closeModal);
   const recordOpenTime = useAppStore((s) => s.recordOpenTime);
   const perf = useAppStore((s) => s.perf);
 
@@ -281,6 +290,14 @@ export function App() {
               </button>
             </div>
           </div>
+        ) : appMode === 'organize' ? (
+          <div className="h-full w-full min-h-0 flex-1 overflow-hidden">
+            <PageOrganizerView
+              onOpenCrop={() => openModal('crop')}
+              onOpenMerge={() => openModal('merge')}
+              onOpenSplit={() => openModal('split')}
+            />
+          </div>
         ) : (
           <div
             className="flex w-full max-w-xl flex-col gap-3 rounded-xl border p-6"
@@ -340,6 +357,10 @@ export function App() {
             : t.status.noDocument}
         </div>
       </footer>
+
+      {activeModal === 'crop' && <CropBoxModal open onClose={closeModal} />}
+      {activeModal === 'merge' && <MergeStudioModal open onClose={closeModal} />}
+      {activeModal === 'split' && <SplitStudioModal open onClose={closeModal} />}
     </div>
   );
 }
