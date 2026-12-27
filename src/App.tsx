@@ -31,9 +31,13 @@ import {
   type DisplayMeasurementUnit,
 } from '@/components/annotations';
 import {
+  CompressModal,
+  ConvertExportModal,
   HeaderFooterModal,
+  MetadataModal,
   RedactionModal,
   RedactionOverlay,
+  SecurityModal,
   WatermarkModal,
 } from '@/components/tools';
 import { PdfViewport, PerfHud } from '@/components/viewer';
@@ -360,6 +364,28 @@ export function App() {
         />
       )}
       {activeModal === 'redact_apply' && <RedactionModal open onClose={closeModal} />}
+      {activeModal === 'compress' && <CompressModal open onClose={closeModal} />}
+      {(activeModal === 'encrypt' || activeModal === 'decrypt' || activeModal === 'sanitize') && (
+        <SecurityModal open initialTab={activeModal} onClose={closeModal} />
+      )}
+      {activeModal === 'metadata' && <MetadataModal open onClose={closeModal} />}
+      {(activeModal === 'images_to_pdf' ||
+        activeModal === 'export_text' ||
+        activeModal === 'export_markdown' ||
+        activeModal === 'export_images') && (
+        <ConvertExportModal
+          open
+          initialTab={
+            activeModal === 'images_to_pdf'
+              ? 'images_to_pdf'
+              : activeModal === 'export_images'
+                ? 'pdf_to_images'
+                : 'pdf_to_text'
+          }
+          initialTextFormat={activeModal === 'export_markdown' ? 'md' : 'txt'}
+          onClose={closeModal}
+        />
+      )}
       <SignatureModal
         open={signatureModalOpen}
         onClose={() => setSignatureModalOpen(false)}

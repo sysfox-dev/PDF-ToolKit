@@ -10,9 +10,13 @@ import {
   resolveHeaderFooterTokens,
 } from '@/components/tools/toolsUtils';
 import {
+  CompressModal,
+  ConvertExportModal,
   HeaderFooterModal,
+  MetadataModal,
   RedactionModal,
   RedactionOverlay,
+  SecurityModal,
   WatermarkModal,
 } from '@/components/tools';
 import { useAppStore } from '@/store/useAppStore';
@@ -154,5 +158,83 @@ describe('T2 Tool Modals & Overlays', () => {
     expect(screen.getByText('REDACTED')).toBeTruthy();
     fireEvent.click(screen.getByLabelText('Remove redaction mark'));
     expect(useAppStore.getState().redactionsByDoc['tab-tools-1']).toHaveLength(0);
+  });
+});
+
+describe('T3 Tool Modals', () => {
+  beforeEach(async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([595.28, 841.89]);
+    doc.addPage([595.28, 841.89]);
+    const bytes = await doc.save();
+
+    useAppStore.setState({
+      locale: 'en-US',
+      tabs: [
+        {
+          id: 'tab-t3',
+          name: 'report.pdf',
+          filePath: null,
+          bytes,
+          fileSizeBytes: bytes.byteLength,
+          pageCount: 2,
+          geometries: [
+            { pageIndex: 0, width: 595.28, height: 841.89, rotation: 0 },
+            { pageIndex: 1, width: 595.28, height: 841.89, rotation: 0 },
+          ],
+          outlines: [],
+          metadata: { title: 'Annual Report', author: 'Alice', pdfVersion: '1.7' },
+          encrypted: false,
+          dirty: false,
+          lastModified: Date.now(),
+          revision: 1,
+        },
+      ],
+      activeTabId: 'tab-t3',
+      currentPage: 1,
+    });
+  });
+
+  it('renders CompressModal with presets and custom sliders', () => {
+    render(createElement(CompressModal, { open: true }));
+    expect(screen.getByText('Compression Optimizer')).toBeTruthy();
+    fireEvent.click(screen.getByText('Custom'));
+    expect(screen.getByText('Image DPI')).toBeTruthy();
+    expect(screen.getByText('JPEG Quality')).toBeTruthy();
+  });
+
+  it('renders SecurityModal across encrypt, unlock, and sanitize tabs', () => {
+    render(createElement(SecurityModal, { open: true }));
+    expect(screen.getByText('Security & Permissions')).toBeTruthy();
+    expect(screen.getByText('Allow Printing')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Unlock'));
+    expect(screen.getByText('Unlock PDF')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Sanitize'));
+    expect(screen.getByText('Sanitize PDF')).toBeTruthy();
+  });
+
+  it('renders MetadataModal with technical stats and editable inputs', () => {
+    render(createElement(MetadataModal, { open: true }));
+    expect(screen.getByText('Document Metadata')).toBeTruthy();
+    expect(screen.getByDisplayValue('Annual Report')).toBeTruthy();
+    expect(screen.getByDisplayValue('Alice')).toBeTruthy();
+    expect(screen.getByText('1.7')).toBeTruthy();
+  });
+
+  it('renders ConvertExportModal with all 4 tabs', () => {
+    render(createElement(ConvertExportModal, { open: true }));
+    expect(screen.getByText('Convert & Export Hub')).toBeTruthy();
+    expect(screen.getByText('Export Images')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Images → PDF'));
+    expect(screen.getByText('Add Images')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Text / MD'));
+    expect(screen.getByText('Extract')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Print'));
+    expect(screen.getByText('Print Document')).toBeTruthy();
   });
 });
