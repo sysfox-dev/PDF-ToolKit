@@ -13,6 +13,17 @@ pub fn run() {
             commands::write_metadata,
             commands::read_outlines,
             commands::write_outlines,
+            commands::merge_pdfs,
+            commands::split_pdf,
+            commands::split_pdf_by_mode,
+            commands::reorder_pages,
+            commands::rotate_pages,
+            commands::delete_pages,
+            commands::duplicate_pages,
+            commands::extract_pages,
+            commands::insert_blank_page,
+            commands::insert_from_pdf,
+            commands::crop_pages,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDF-Toolkit desktop application");

@@ -1,9 +1,8 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Serialize;
 
-use crate::pdf::inspect::{
-    self, InspectResult, OutlineNode, PdfMetadata,
-};
+use crate::pdf::inspect::{self, InspectResult, OutlineNode, PdfMetadata};
+use crate::pdf::pages::{self, PageRange, SplitMode};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PingResponse {
@@ -60,5 +59,104 @@ pub fn read_outlines(bytes_base64: String) -> Result<Vec<OutlineNode>, String> {
 pub fn write_outlines(bytes_base64: String, outlines: Vec<OutlineNode>) -> Result<String, String> {
     let bytes = decode_b64(&bytes_base64)?;
     let out = inspect::write_outlines(&bytes, &outlines)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn merge_pdfs(inputs_base64: Vec<String>) -> Result<String, String> {
+    let inputs: Vec<Vec<u8>> = inputs_base64
+        .iter()
+        .map(|s| decode_b64(s))
+        .collect::<Result<Vec<_>, String>>()?;
+    let out = pages::merge_pdfs(&inputs)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn split_pdf(bytes_base64: String, ranges: Vec<PageRange>) -> Result<Vec<String>, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let parts = pages::split_pdf(&bytes, &ranges)?;
+    Ok(parts.iter().map(|p| encode_b64(p)).collect())
+}
+
+#[tauri::command]
+pub fn split_pdf_by_mode(bytes_base64: String, mode: SplitMode) -> Result<Vec<String>, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let parts = pages::split_pdf_by_mode(&bytes, &mode)?;
+    Ok(parts.iter().map(|p| encode_b64(p)).collect())
+}
+
+#[tauri::command]
+pub fn reorder_pages(bytes_base64: String, order: Vec<usize>) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = pages::reorder_pages(&bytes, &order)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn rotate_pages(
+    bytes_base64: String,
+    pages: Vec<usize>,
+    degrees: i32,
+) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = pages::rotate_pages(&bytes, &pages, degrees)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn delete_pages(bytes_base64: String, pages: Vec<usize>) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = pages::delete_pages(&bytes, &pages)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn duplicate_pages(bytes_base64: String, pages: Vec<usize>) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = pages::duplicate_pages(&bytes, &pages)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn extract_pages(bytes_base64: String, pages: Vec<usize>) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = pages::extract_pages(&bytes, &pages)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn insert_blank_page(
+    bytes_base64: String,
+    at_index: usize,
+    width: f64,
+    height: f64,
+) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = pages::insert_blank_page(&bytes, at_index, width, height)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn insert_from_pdf(
+    bytes_base64: String,
+    source_base64: String,
+    pages: Option<Vec<usize>>,
+    at_index: usize,
+) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let source = decode_b64(&source_base64)?;
+    let out = pages::insert_from_pdf(&bytes, &source, pages.as_deref(), at_index)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn crop_pages(
+    bytes_base64: String,
+    pages: Vec<usize>,
+    box_rect: [f64; 4],
+) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = pages::crop_pages(&bytes, &pages, box_rect)?;
     Ok(encode_b64(&out))
 }
