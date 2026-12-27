@@ -1,6 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/display/api';
 import { PDFDocument } from 'pdf-lib';
+import {
+  Combine,
+  Crop,
+  Eraser,
+  FileImage,
+  FileOutput,
+  FileText,
+  GitCompareArrows,
+  Hash,
+  Lock,
+  Minimize2,
+  PanelTopDashed,
+  ScanText,
+  Scissors,
+  ShieldAlert,
+  Stamp,
+  Tags,
+  Unlock,
+} from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { generateSamplePdf, generateStressTestPdf } from '@/lib/samplePdf';
 import {
@@ -117,6 +136,60 @@ async function loadDocumentTabFromBytes(
     revision: 1,
   };
 }
+
+const STANDALONE_MODALS = new Set<ToolModalId>(['merge', 'images_to_pdf', 'settings', 'shortcuts']);
+
+interface ToolCardDef {
+  id: ToolModalId;
+  icon: typeof Combine;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
+  tint: string;
+}
+
+const TOOL_GROUPS: Array<{
+  titleZh: string;
+  titleEn: string;
+  items: ToolCardDef[];
+}> = [
+  {
+    titleZh: '页面与版面',
+    titleEn: 'Pages & Layout',
+    items: [
+      { id: 'merge', icon: Combine, titleZh: '合并 PDF', titleEn: 'Merge PDF', descZh: '多文件拖拽排序与范围合并', descEn: 'Combine multiple PDFs with range control', tint: '#2563eb' },
+      { id: 'split', icon: Scissors, titleZh: '拆分 PDF', titleEn: 'Split PDF', descZh: '按范围、间隔、奇偶或单页拆分', descEn: 'Split by range, interval, odd/even, or page', tint: '#0891b2' },
+      { id: 'crop', icon: Crop, titleZh: '裁剪页面', titleEn: 'Crop Pages', descZh: '可视化拖拽边距与尺寸预设', descEn: 'Interactive crop handles & page presets', tint: '#0284c7' },
+      { id: 'watermark', icon: Stamp, titleZh: '水印工作室', titleEn: 'Watermark', descZh: '文字/图片水印、平铺与透明层', descEn: 'Text or image watermark with live preview', tint: '#d97706' },
+      { id: 'header_footer', icon: PanelTopDashed, titleZh: '页眉页脚', titleEn: 'Header & Footer', descZh: '六槽位模板与动态页码日期', descEn: '6-slot templates with page & date tokens', tint: '#6366f1' },
+      { id: 'bates', icon: Hash, titleZh: '贝茨编号', titleEn: 'Bates Numbering', descZh: '法律归档连续前缀编号', descEn: 'Sequential legal indexing numbers', tint: '#4f46e5' },
+    ],
+  },
+  {
+    titleZh: '安全与密文',
+    titleEn: 'Security & Redaction',
+    items: [
+      { id: 'encrypt', icon: Lock, titleZh: '加密与权限', titleEn: 'Encrypt PDF', descZh: '设置打开密码与打印复制权限', descEn: 'Password protection & permission flags', tint: '#7c3aed' },
+      { id: 'decrypt', icon: Unlock, titleZh: '解密移除密码', titleEn: 'Decrypt PDF', descZh: '验证密码后导出无加密副本', descEn: 'Unlock an encrypted PDF copy', tint: '#9333ea' },
+      { id: 'sanitize', icon: Eraser, titleZh: '隐私清理', titleEn: 'Sanitize', descZh: '清除元数据、XMP、JS 与隐藏动作', descEn: 'Strip metadata, XMP, JS & hidden actions', tint: '#db2777' },
+      { id: 'redact_apply', icon: ShieldAlert, titleZh: '永久涂黑', titleEn: 'Permanent Redact', descZh: '标记并不可逆销毁敏感内容', descEn: 'Permanently purge sensitive regions', tint: '#dc2626' },
+    ],
+  },
+  {
+    titleZh: '优化、对比与转换',
+    titleEn: 'Optimize, Compare & Convert',
+    items: [
+      { id: 'compress', icon: Minimize2, titleZh: '压缩优化', titleEn: 'Compress PDF', descZh: '流压缩、图像降采样与体积对比', descEn: 'Shrink file size with live comparison', tint: '#16a34a' },
+      { id: 'metadata', icon: Tags, titleZh: '元数据与属性', titleEn: 'Metadata', descZh: '查看技术参数并编辑文档信息', descEn: 'Inspect specs and edit document info', tint: '#0d9488' },
+      { id: 'diff', icon: GitCompareArrows, titleZh: '文档对比', titleEn: 'Compare PDF', descZh: '同步滚动、像素热力图与文本差异', descEn: 'Side-by-side visual & text diff', tint: '#0f766e' },
+      { id: 'ocr', icon: ScanText, titleZh: 'OCR 文字识别', titleEn: 'OCR Text', descZh: '按需加载本地识别引擎生成检索层', descEn: 'On-demand local recognition engine', tint: '#ea580c' },
+      { id: 'export_images', icon: FileOutput, titleZh: 'PDF 转图片', titleEn: 'PDF to Images', descZh: '导出 PNG / JPG / WebP 与高分打印', descEn: 'Export PNG, JPG, WebP or print', tint: '#475569' },
+      { id: 'images_to_pdf', icon: FileImage, titleZh: '图片转 PDF', titleEn: 'Images to PDF', descZh: '多图排序、边距与页面方向设置', descEn: 'Combine images into a multi-page PDF', tint: '#334155' },
+      { id: 'export_text', icon: FileText, titleZh: '导出文本 / MD', titleEn: 'Export Text / MD', descZh: '提取纯文本或结构化 Markdown', descEn: 'Extract plain text or Markdown', tint: '#64748b' },
+    ],
+  },
+];
 
 export function App() {
   const locale = useAppStore((s) => s.locale);
@@ -316,9 +389,18 @@ export function App() {
 
   const handleOpenToolModal = useCallback(
     (modal: ToolModalId) => {
+      if (!activeTab && !STANDALONE_MODALS.has(modal)) {
+        pushToast(
+          'info',
+          locale === 'zh-CN'
+            ? '请先打开一个 PDF 文档后再使用此工具。'
+            : 'Please open a PDF document first to use this tool.',
+        );
+        return;
+      }
       openModal(modal);
     },
-    [openModal],
+    [activeTab, locale, openModal, pushToast],
   );
 
   const handleThumbRotate = useCallback(
@@ -484,10 +566,69 @@ export function App() {
         }
         organizerView={
           <PageOrganizerView
-            onOpenCrop={() => openModal('crop')}
-            onOpenMerge={() => openModal('merge')}
-            onOpenSplit={() => openModal('split')}
+            onOpenCrop={() => handleOpenToolModal('crop')}
+            onOpenMerge={() => handleOpenToolModal('merge')}
+            onOpenSplit={() => handleOpenToolModal('split')}
           />
+        }
+        toolsView={
+          <div
+            className="h-full w-full overflow-y-auto px-6 py-6"
+            style={{ backgroundColor: 'var(--bg-canvas)' }}
+            data-testid="tools-hub-view"
+          >
+            <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+              <div>
+                <h2 className="text-lg font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                  {locale === 'zh-CN' ? 'PDF 工具箱' : 'PDF Tools'}
+                </h2>
+                <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {locale === 'zh-CN'
+                    ? '所有操作均在本地安全完成，点击任意工具开始处理当前文档。'
+                    : 'All operations execute locally. Select any tool to process the active document.'}
+                </p>
+              </div>
+              {TOOL_GROUPS.map((group) => (
+                <section key={group.titleEn} className="flex flex-col gap-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                    {locale === 'zh-CN' ? group.titleZh : group.titleEn}
+                  </h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {group.items.map((tool) => {
+                      const Icon = tool.icon;
+                      return (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          onClick={() => handleOpenToolModal(tool.id)}
+                          className="group flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all hover:shadow-sm"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
+                          <div
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white"
+                            style={{ backgroundColor: tool.tint }}
+                          >
+                            <Icon size={18} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {locale === 'zh-CN' ? tool.titleZh : tool.titleEn}
+                            </div>
+                            <div className="mt-0.5 text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
+                              {locale === 'zh-CN' ? tool.descZh : tool.descEn}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+            </div>
+          </div>
         }
       >
         {activeTab && (
