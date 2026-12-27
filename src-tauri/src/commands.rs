@@ -4,7 +4,9 @@ use serde::Serialize;
 use crate::pdf::inspect::{self, InspectResult, OutlineNode, PdfMetadata};
 use crate::pdf::optimize::{self, CompressOptions, OptimizeResult};
 use crate::pdf::pages::{self, PageRange, SplitMode};
+use crate::pdf::redact::{self, RedactionRegion, RedactionReport};
 use crate::pdf::security::{self, SanitizeOptions, SanitizeReport, SecurityOptions};
+use crate::pdf::watermark::{self, BatesConfig, HeaderFooterConfig, WatermarkConfig};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PingResponse {
@@ -208,6 +210,60 @@ pub fn sanitize_pdf_with_options(
     let bytes = decode_b64(&bytes_base64)?;
     let (out, report) = security::sanitize_pdf_with_options(&bytes, &options)?;
     Ok(SanitizeResponse {
+        bytes_base64: encode_b64(&out),
+        report,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactionResponse {
+    pub bytes_base64: String,
+    pub report: RedactionReport,
+}
+
+#[tauri::command]
+pub fn apply_watermark(bytes_base64: String, config: WatermarkConfig) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = watermark::apply_watermark(&bytes, &config)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn apply_header_footer(
+    bytes_base64: String,
+    config: HeaderFooterConfig,
+) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = watermark::apply_header_footer(&bytes, &config)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn apply_bates(bytes_base64: String, config: BatesConfig) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = watermark::apply_bates(&bytes, &config)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn apply_redactions(
+    bytes_base64: String,
+    regions: Vec<RedactionRegion>,
+) -> Result<String, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let out = redact::apply_redactions(&bytes, &regions)?;
+    Ok(encode_b64(&out))
+}
+
+#[tauri::command]
+pub fn apply_redactions_with_report(
+    bytes_base64: String,
+    regions: Vec<RedactionRegion>,
+) -> Result<RedactionResponse, String> {
+    let bytes = decode_b64(&bytes_base64)?;
+    let (out, report) = redact::apply_redactions_with_report(&bytes, &regions)?;
+    Ok(RedactionResponse {
         bytes_base64: encode_b64(&out),
         report,
     })

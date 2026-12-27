@@ -29,6 +29,11 @@ pub fn run() {
             commands::decrypt_pdf,
             commands::sanitize_pdf,
             commands::sanitize_pdf_with_options,
+            commands::apply_watermark,
+            commands::apply_header_footer,
+            commands::apply_bates,
+            commands::apply_redactions,
+            commands::apply_redactions_with_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDF-Toolkit desktop application");
