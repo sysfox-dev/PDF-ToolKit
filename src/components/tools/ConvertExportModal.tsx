@@ -1,25 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PDFDocument } from 'pdf-lib';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
+  Combine,
   Copy,
   Download,
   FileImage,
   FileText,
+  FileType2,
   FolderOpen,
   ImagePlus,
+  Loader2,
   Printer,
   Trash2,
   X,
 } from 'lucide-react';
 import { loadPdfDocument } from '@/lib/pdfjs';
 import {
+  convertWordToPdf,
+  detectWordConverters,
   extractMarkdown,
   extractText,
   inspectPdf,
   isTauriEnvironment,
+  mergePdfs,
   openPdfDialog,
+  openWordDialog,
   pickDirectoryDialog,
   saveFilesToDirectory,
   saveImageFileDialog,
@@ -29,9 +38,10 @@ import {
 } from '@/lib/tauri-bridge';
 import { loadPdfGeometries } from '@/components/organizer/organizeUtils';
 import { useAppStore } from '@/store/useAppStore';
+import type { WordConverterInfo } from '@/types/pdf';
 import { formatBytes, parsePageRange } from './toolsUtils';
 
-export type ConvertTab = 'pdf_to_images' | 'images_to_pdf' | 'pdf_to_text' | 'print';
+export type ConvertTab = 'pdf_to_images' | 'images_to_pdf' | 'word_to_pdf' | 'pdf_to_text' | 'print';
 
 export interface ConvertExportModalProps {
   open?: boolean;
@@ -55,7 +65,20 @@ interface OverridePdfSource {
   sizes: Array<{ width: number; height: number }>;
 }
 
+interface WordQueueItem {
+  id: string;
+  name: string;
+  filePath: string | null;
+  bytes: Uint8Array;
+  sizeBytes: number;
+  status: 'pending' | 'converting' | 'done' | 'error';
+  pageCount?: number;
+  engineUsed?: string;
+  error?: string;
+}
+
 let imgSeq = 1;
+let wordSeq = 1;
 
 const LONG_BG_PRESETS = ['#ffffff', '#f1f5f9', '#000000'] as const;
 
@@ -102,6 +125,10 @@ async function imageBytesToPng(bytes: Uint8Array, mimeType: string): Promise<Uin
   }
 }
 
+function isSupportedWordFile(name: string): boolean {
+  return /\.(docx|doc|rtf|odt)$/i.test(name);
+}
+
 export function ConvertExportModal({
   open = true,
   initialTab = 'pdf_to_images',
@@ -144,12 +171,19 @@ export function ConvertExportModal({
   const imageQueueRef = useRef<ImageQueueItem[]>([]);
   imageQueueRef.current = imageQueue;
 
-  // Tab 3: PDF -> Text / Markdown
+  // Tab 3: Word -> PDF
+  const [converterInfo, setConverterInfo] = useState<WordConverterInfo | null>(null);
+  const [detectingConverters, setDetectingConverters] = useState(false);
+  const [selectedWordEngine, setSelectedWordEngine] = useState<string>('auto');
+  const [wordQueue, setWordQueue] = useState<WordQueueItem[]>([]);
+  const wordFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Tab 4: PDF -> Text / Markdown
   const [textFormat, setTextFormat] = useState<'txt' | 'md'>(initialTextFormat);
   const [textRange, setTextRange] = useState('');
   const [extractedText, setExtractedText] = useState('');
 
-  // Tab 4: Print
+  // Tab 5: Print
   const [printDpi, setPrintDpi] = useState(150);
   const [printRange, setPrintRange] = useState('');
 
@@ -171,6 +205,26 @@ export function ConvertExportModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
+
+  // Detect Word converters lazily when opening/switching to word_to_pdf tab
+  useEffect(() => {
+    if (!open || tab !== 'word_to_pdf' || converterInfo) return;
+    let mounted = true;
+    setDetectingConverters(true);
+    void detectWordConverters()
+      .then((info) => {
+        if (mounted) setConverterInfo(info);
+      })
+      .catch(() => {
+        // Leave null if detection throws
+      })
+      .finally(() => {
+        if (mounted) setDetectingConverters(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [open, tab, converterInfo]);
 
   // Revoke object URLs on unmount
   useEffect(() => {
@@ -474,6 +528,179 @@ export function ConvertExportModal({
     }
   };
 
+  /* -------------------- Word -> PDF -------------------- */
+  const handlePickWordFiles = async () => {
+    const files = await openWordDialog(true);
+    if (files.length === 0) return;
+    const added: WordQueueItem[] = files.map((f) => ({
+      id: `word-${wordSeq++}`,
+      name: f.name,
+      filePath: f.filePath,
+      bytes: f.bytes,
+      sizeBytes: f.bytes.byteLength,
+      status: 'pending',
+    }));
+    setWordQueue((prev) => [...prev, ...added]);
+  };
+
+  const handleDropWordFiles = async (files: FileList | null) => {
+    if (!files) return;
+    const valid = Array.from(files).filter((f) => isSupportedWordFile(f.name));
+    if (valid.length === 0) {
+      pushToast('warning', zh ? '仅支持 .docx / .doc / .rtf / .odt 文件' : 'Only .docx / .doc / .rtf / .odt files are supported.');
+      return;
+    }
+    const added: WordQueueItem[] = [];
+    for (const file of valid) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      added.push({
+        id: `word-${wordSeq++}`,
+        name: file.name,
+        filePath: null,
+        bytes,
+        sizeBytes: bytes.byteLength,
+        status: 'pending',
+      });
+    }
+    setWordQueue((prev) => [...prev, ...added]);
+  };
+
+  const moveWordItem = (idx: number, delta: -1 | 1) => {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= wordQueue.length) return;
+    setWordQueue((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const removeWordItem = (id: string) => {
+    setWordQueue((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const openPdfBytesInNewTab = async (name: string, bytes: Uint8Array) => {
+    const geometries = await loadPdfGeometries(bytes);
+    openTab({
+      id: `wordpdf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      filePath: null,
+      bytes,
+      fileSizeBytes: bytes.byteLength,
+      pageCount: geometries.length,
+      geometries,
+      outlines: [],
+      metadata: { title: name },
+      encrypted: false,
+      dirty: true,
+      lastModified: Date.now(),
+      revision: 1,
+    });
+  };
+
+  const runWordConversion = async (mode: 'open' | 'save' | 'merge') => {
+    if (wordQueue.length === 0) return;
+
+    let batchDir: string | null = null;
+    if (mode === 'save' && wordQueue.length > 1 && isTauriEnvironment()) {
+      batchDir = await pickDirectoryDialog(zh ? '选择 PDF 保存目录' : 'Select PDF Output Folder');
+      if (!batchDir) return;
+    }
+
+    setBusy(true);
+    const converted: Array<{ pdfName: string; bytes: Uint8Array }> = [];
+    let failedCount = 0;
+
+    try {
+      for (const item of wordQueue) {
+        setWordQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, status: 'converting', error: undefined } : q)),
+        );
+        try {
+          const result = await convertWordToPdf(
+            { filePath: item.filePath, bytes: item.bytes, fileName: item.name },
+            selectedWordEngine,
+          );
+          const pdfName = `${item.name.replace(/\.(docx|doc|rtf|odt)$/i, '') || 'document'}.pdf`;
+          converted.push({ pdfName, bytes: result.bytes });
+          setWordQueue((prev) =>
+            prev.map((q) =>
+              q.id === item.id
+                ? {
+                    ...q,
+                    status: 'done',
+                    pageCount: result.pageCount,
+                    engineUsed: result.engineUsed,
+                  }
+                : q,
+            ),
+          );
+        } catch (err) {
+          failedCount++;
+          const msg = err instanceof Error ? err.message : String(err);
+          setWordQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: msg } : q)),
+          );
+        }
+      }
+
+      if (converted.length === 0) {
+        pushToast('error', zh ? '所有 Word 文件转换失败' : 'All Word conversions failed.');
+        return;
+      }
+
+      if (mode === 'merge') {
+        const mergedBytes = await mergePdfs(converted.map((c) => c.bytes));
+        const mergedName = 'merged-word-documents.pdf';
+        await openPdfBytesInNewTab(mergedName, mergedBytes);
+        pushToast(
+          'success',
+          zh
+            ? `已转换并拼接 ${converted.length} 个文档${failedCount ? `（失败 ${failedCount} 个）` : ''}`
+            : `Converted & merged ${converted.length} file(s)${failedCount ? ` (${failedCount} failed)` : ''}`,
+        );
+        if (failedCount === 0) handleClose();
+      } else if (mode === 'open') {
+        for (const c of converted) {
+          await openPdfBytesInNewTab(c.pdfName, c.bytes);
+        }
+        pushToast(
+          'success',
+          zh
+            ? `已转换并打开 ${converted.length} 个 PDF${failedCount ? `（失败 ${failedCount} 个）` : ''}`
+            : `Converted & opened ${converted.length} PDF(s)${failedCount ? ` (${failedCount} failed)` : ''}`,
+        );
+        if (failedCount === 0) handleClose();
+      } else {
+        if (converted.length === 1) {
+          const saved = await savePdfDialog(converted[0].bytes, converted[0].pdfName);
+          if (saved) {
+            pushToast('success', zh ? `已保存 ${converted[0].pdfName}` : `Saved ${converted[0].pdfName}`);
+          }
+        } else if (batchDir && isTauriEnvironment()) {
+          await saveFilesToDirectory(
+            batchDir,
+            converted.map((c) => ({ fileName: c.pdfName, bytes: c.bytes })),
+          );
+          pushToast(
+            'success',
+            zh
+              ? `已保存 ${converted.length} 个 PDF 到 ${batchDir}`
+              : `Saved ${converted.length} PDF(s) to ${batchDir}`,
+          );
+        } else {
+          for (const c of converted) {
+            await savePdfDialog(c.bytes, c.pdfName);
+          }
+          pushToast('success', zh ? `已下载 ${converted.length} 个 PDF` : `Downloaded ${converted.length} PDF(s)`);
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   /* -------------------- PDF -> Text / Markdown -------------------- */
   const handleExtractText = async () => {
     if (!activeTab) return;
@@ -551,6 +778,8 @@ export function ConvertExportModal({
     }
   };
 
+  const hasWordEngine = (converterInfo?.availableEngines.length ?? 0) > 0;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -579,7 +808,11 @@ export function ConvertExportModal({
           <div>
             <h2 className="text-sm font-semibold">{zh ? '转换与导出中心' : 'Convert & Export Hub'}</h2>
             <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {tab === 'pdf_to_images' && imageSourcePdf
+              {tab === 'word_to_pdf'
+                ? zh
+                  ? '本地 Word / WPS / LibreOffice 转换队列'
+                  : 'Local Word / WPS / LibreOffice conversion queue'
+                : tab === 'pdf_to_images' && imageSourcePdf
                   ? `${imageSourcePdf.name} · ${imageSourcePdf.pageCount} ${zh ? '页' : 'pages'}`
                   : activeTab
                     ? `${activeTab.name} · ${activeTab.pageCount} ${zh ? '页' : 'pages'}`
@@ -599,15 +832,16 @@ export function ConvertExportModal({
           </button>
         </div>
 
-        {/* 4 Tabs */}
+        {/* 5 Tabs */}
         <div className="border-b px-5 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
           <div
-            className="grid grid-cols-2 gap-1 rounded-xl p-1 sm:grid-cols-4"
+            className="grid grid-cols-2 gap-1 rounded-xl p-1 sm:grid-cols-5"
             style={{ backgroundColor: 'var(--bg-input)' }}
           >
             {([
               ['pdf_to_images', zh ? 'PDF → 图片' : 'PDF → Images', FileImage],
               ['images_to_pdf', zh ? '图片 → PDF' : 'Images → PDF', ImagePlus],
+              ['word_to_pdf', zh ? 'Word → PDF' : 'Word → PDF', FileType2],
               ['pdf_to_text', zh ? '文本 / MD' : 'Text / MD', FileText],
               ['print', zh ? '高清打印' : 'Print', Printer],
             ] as const).map(([id, label, Icon]) => (
@@ -1046,7 +1280,230 @@ export function ConvertExportModal({
             </div>
           )}
 
-          {/* Tab 3: PDF -> Text / Markdown */}
+          {/* Tab 3: Word -> PDF */}
+          {tab === 'word_to_pdf' && (
+            <div className="flex flex-col gap-3 text-xs">
+              {/* Engine detection bar */}
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {zh ? '本地引擎:' : 'Local Engines:'}
+                  </span>
+                  {detectingConverters ? (
+                    <span className="inline-flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                      <Loader2 size={12} className="animate-spin" />
+                      {zh ? '检测中…' : 'Detecting…'}
+                    </span>
+                  ) : (
+                    (converterInfo?.details ?? []).map((eng) => (
+                      <span
+                        key={eng.id}
+                        title={eng.detail}
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]"
+                        style={{
+                          borderColor: eng.available ? 'var(--success)' : 'var(--border-subtle)',
+                          color: eng.available ? 'var(--success)' : 'var(--text-muted)',
+                          backgroundColor: 'var(--bg-surface)',
+                        }}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{
+                            backgroundColor: eng.available ? 'var(--success)' : 'var(--text-muted)',
+                          }}
+                        />
+                        {eng.name}
+                      </span>
+                    ))
+                  )}
+                </div>
+
+                <select
+                  value={selectedWordEngine}
+                  onChange={(e) => setSelectedWordEngine(e.target.value)}
+                  disabled={!hasWordEngine}
+                  aria-label={zh ? '选择转换引擎' : 'Select conversion engine'}
+                  className="rounded-lg border px-2 py-1 text-[11px] outline-none disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-default)' }}
+                >
+                  <option value="auto">{zh ? '自动选择' : 'Auto'}</option>
+                  {converterInfo?.details
+                    .filter((d) => d.available)
+                    .map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              {!detectingConverters && converterInfo && !hasWordEngine && (
+                <div
+                  className="flex items-center gap-2 rounded-lg border px-3 py-2 text-[11px]"
+                  style={{
+                    borderColor: 'var(--warning)',
+                    backgroundColor: 'rgba(217, 119, 6, 0.08)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <AlertCircle size={14} style={{ color: 'var(--warning)' }} />
+                  <span>
+                    {zh
+                      ? '未检测到本地 Word 转换引擎（需安装 Microsoft Word、WPS Office 或 LibreOffice，且仅在桌面端原生环境可用）。'
+                      : 'No local Word converter detected. Install Microsoft Word, WPS Office, or LibreOffice and run the desktop app.'}
+                  </span>
+                </div>
+              )}
+
+              <input
+                ref={wordFileInputRef}
+                type="file"
+                accept=".docx,.doc,.rtf,.odt"
+                multiple
+                onChange={(e) => void handleDropWordFiles(e.target.files)}
+                className="hidden"
+              />
+
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  void handleDropWordFiles(e.dataTransfer.files);
+                }}
+                className="flex items-center justify-between rounded-xl border border-dashed px-4 py-3"
+                style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-default)' }}
+              >
+                <span style={{ color: 'var(--text-muted)' }}>
+                  {zh
+                    ? '拖放 .docx / .doc / .rtf / .odt 文件到此处，支持批量转换'
+                    : 'Drop .docx / .doc / .rtf / .odt files here for batch conversion'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    isTauriEnvironment()
+                      ? void handlePickWordFiles()
+                      : wordFileInputRef.current?.click()
+                  }
+                  className="flex items-center gap-1.5 rounded-lg border px-3 py-1 font-medium"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-default)' }}
+                >
+                  <FileType2 size={13} />
+                  {zh ? '添加 Word 文件' : 'Add Word Files'}
+                </button>
+              </div>
+
+              {wordQueue.length > 0 && (
+                <div className="flex max-h-48 flex-col gap-1.5 overflow-auto">
+                  {wordQueue.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center gap-2.5 rounded-lg border px-2.5 py-2"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-elevated)',
+                        borderColor:
+                          item.status === 'error' ? 'var(--danger)' : 'var(--border-subtle)',
+                      }}
+                    >
+                      <FileType2 size={16} style={{ color: 'var(--accent)' }} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium">{item.name}</div>
+                        <div className="flex items-center gap-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          {item.sizeBytes > 0 && <span className="tabular-nums">{formatBytes(item.sizeBytes)}</span>}
+                          {item.status === 'pending' && <span>{zh ? '待转换' : 'Pending'}</span>}
+                          {item.status === 'converting' && (
+                            <span className="inline-flex items-center gap-1" style={{ color: 'var(--accent)' }}>
+                              <Loader2 size={10} className="animate-spin" />
+                              {zh ? '转换中…' : 'Converting…'}
+                            </span>
+                          )}
+                          {item.status === 'done' && (
+                            <span className="inline-flex items-center gap-1" style={{ color: 'var(--success)' }}>
+                              <CheckCircle2 size={10} />
+                              {zh
+                                ? `已完成 · ${item.pageCount ?? 1} 页 (${item.engineUsed ?? ''})`
+                                : `Done · ${item.pageCount ?? 1} p (${item.engineUsed ?? ''})`}
+                            </span>
+                          )}
+                          {item.status === 'error' && (
+                            <span className="truncate" style={{ color: 'var(--danger)' }} title={item.error}>
+                              {item.error ?? (zh ? '转换失败' : 'Failed')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={idx === 0 || busy}
+                        onClick={() => moveWordItem(idx, -1)}
+                        className="rounded p-1 disabled:opacity-30"
+                        aria-label="Move up"
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === wordQueue.length - 1 || busy}
+                        onClick={() => moveWordItem(idx, 1)}
+                        className="rounded p-1 disabled:opacity-30"
+                        aria-label="Move down"
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => removeWordItem(item.id)}
+                        className="rounded p-1 disabled:opacity-30"
+                        style={{ color: 'var(--danger)' }}
+                        aria-label="Remove word file"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={wordQueue.length === 0 || busy || !hasWordEngine}
+                  onClick={() => void runWordConversion('open')}
+                  className="flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 font-medium disabled:opacity-40"
+                  style={{ borderColor: 'var(--border-default)' }}
+                >
+                  <FolderOpen size={13} />
+                  {zh ? '转换并打开' : 'Convert & Open'}
+                </button>
+                <button
+                  type="button"
+                  disabled={wordQueue.length === 0 || busy || !hasWordEngine}
+                  onClick={() => void runWordConversion('save')}
+                  className="flex items-center gap-1.5 rounded-lg px-4 py-1.5 font-medium text-white disabled:opacity-40"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  <Download size={13} />
+                  {busy ? (zh ? '转换中…' : 'Converting…') : zh ? '转换并保存' : 'Convert & Save'}
+                </button>
+                <button
+                  type="button"
+                  disabled={wordQueue.length < 2 || busy || !hasWordEngine}
+                  onClick={() => void runWordConversion('merge')}
+                  className="flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 font-medium disabled:opacity-40"
+                  style={{ borderColor: 'var(--border-default)' }}
+                >
+                  <Combine size={13} />
+                  {zh ? '转换并拼接为一个 PDF' : 'Convert & Merge'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Tab 4: PDF -> Text / Markdown */}
           {tab === 'pdf_to_text' &&
             (!activeTab ? (
               <div className="p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -1136,7 +1593,7 @@ export function ConvertExportModal({
               </div>
             ))}
 
-          {/* Tab 4: High-DPI Print */}
+          {/* Tab 5: High-DPI Print */}
           {tab === 'print' &&
             (!activeTab ? (
               <div className="p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>

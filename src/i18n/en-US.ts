@@ -140,6 +140,8 @@ export const enUS: { [K in keyof TranslationDict]: { [P in keyof TranslationDict
     diffDesc: 'Inspect text differences by page',
     pdfToImages: 'PDF to Images',
     pdfToImagesDesc: 'Export pages or stitch a long image',
+    wordToPdf: 'Word to PDF',
+    wordToPdfDesc: 'Convert docx/doc/rtf/odt locally',
     imagesToPdf: 'Images to PDF',
     imagesToPdfDesc: 'Batch convert images into a PDF',
     exportMarkdown: 'Export Text',

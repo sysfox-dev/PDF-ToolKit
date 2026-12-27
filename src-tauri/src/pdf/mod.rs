@@ -6,6 +6,7 @@ pub mod pages;
 pub mod redact;
 pub mod security;
 pub mod watermark;
+pub mod word;
 
 use std::collections::HashSet;
 

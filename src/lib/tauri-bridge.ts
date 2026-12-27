@@ -14,6 +14,8 @@ import type {
   SecurityOptions,
   StitchImagesOptions,
   WatermarkConfig,
+  WordConverterInfo,
+  WordConvertResult,
 } from '@/types/pdf';
 
 export interface OpenedFilePayload {
@@ -853,6 +855,55 @@ export async function diffPdfs(left: Uint8Array, right: Uint8Array): Promise<Dif
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* Word Conversion, Directory Export, Image Stitch & PDF Interleave   */
+/* ------------------------------------------------------------------ */
+
+export async function openWordDialog(multiple = true): Promise<OpenedFilePayload[]> {
+  if (isTauriEnvironment()) {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    const selected = await open({
+      multiple,
+      filters: [{ name: 'Word Documents', extensions: ['docx', 'doc', 'rtf', 'odt'] }],
+    });
+    if (!selected) return [];
+    const paths = Array.isArray(selected) ? selected : [selected];
+    const results: OpenedFilePayload[] = [];
+    for (const filePath of paths) {
+      let bytes: Uint8Array = new Uint8Array(0);
+      try {
+        bytes = new Uint8Array(await readFile(filePath));
+      } catch {
+        // Keep empty bytes; Rust reads filePath directly if accessible
+      }
+      const name = filePath.split(/[\\/]/).pop() ?? 'document.docx';
+      results.push({ name, filePath, bytes });
+    }
+    return results;
+  }
+
+  return new Promise<OpenedFilePayload[]>((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.docx,.doc,.rtf,.odt';
+    input.multiple = multiple;
+    input.onchange = async () => {
+      const files = Array.from(input.files ?? []);
+      const results = await Promise.all(
+        files.map(async (file) => ({
+          name: file.name,
+          filePath: null,
+          bytes: new Uint8Array(await file.arrayBuffer()),
+        })),
+      );
+      resolve(results);
+    };
+    input.oncancel = () => resolve([]);
+    input.click();
+  });
+}
+
 export async function pickDirectoryDialog(title?: string): Promise<string | null> {
   if (isTauriEnvironment()) {
     const { open } = await import('@tauri-apps/plugin-dialog');
@@ -975,6 +1026,55 @@ export async function stitchImagesVertical(
   } finally {
     urls.forEach((u) => URL.revokeObjectURL(u));
   }
+}
+
+export async function detectWordConverters(): Promise<WordConverterInfo> {
+  if (isTauriEnvironment()) {
+    return invokeTauri<WordConverterInfo>('detect_word_converters');
+  }
+  return {
+    availableEngines: [],
+    defaultEngine: null,
+    details: [
+      { id: 'word', name: 'Microsoft Word', available: false, detail: '仅桌面版可用' },
+      { id: 'wps', name: 'WPS Office', available: false, detail: '仅桌面版可用' },
+      { id: 'libreoffice', name: 'LibreOffice', available: false, detail: '仅桌面版可用' },
+    ],
+  };
+}
+
+export async function convertWordToPdf(
+  input: { filePath?: string | null; bytes?: Uint8Array; fileName: string },
+  engine?: string,
+): Promise<WordConvertResult> {
+  if (!isTauriEnvironment()) {
+    throw new Error('Word 转 PDF 需要桌面原生环境（Microsoft Word / WPS / LibreOffice）。');
+  }
+  const preferred = engine && engine !== 'auto' ? engine : null;
+  const resp = input.filePath
+    ? await invokeTauri<{
+        bytesBase64: string;
+        engineUsed: string;
+        pageCount: number;
+        fileSizeBytes: number;
+      }>('word_file_to_pdf', { inputPath: input.filePath, engine: preferred })
+    : await invokeTauri<{
+        bytesBase64: string;
+        engineUsed: string;
+        pageCount: number;
+        fileSizeBytes: number;
+      }>('word_bytes_to_pdf', {
+        bytesBase64: bytesToBase64(input.bytes ?? new Uint8Array(0)),
+        fileName: input.fileName,
+        engine: preferred,
+      });
+
+  return {
+    bytes: base64ToBytes(resp.bytesBase64),
+    engineUsed: resp.engineUsed,
+    pageCount: resp.pageCount,
+    fileSizeBytes: resp.fileSizeBytes,
+  };
 }
 
 export async function interleavePdfs(

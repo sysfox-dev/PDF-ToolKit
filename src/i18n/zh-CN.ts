@@ -138,6 +138,8 @@ export const zhCN = {
     diffDesc: '逐页比对文本差异',
     pdfToImages: 'PDF 转图片',
     pdfToImagesDesc: '逐页导出或合成长图',
+    wordToPdf: 'Word 转 PDF',
+    wordToPdfDesc: '批量转换 docx/doc/rtf/odt',
     imagesToPdf: '图片转 PDF',
     imagesToPdfDesc: '批量将图片合成文档',
     exportMarkdown: '导出文本',

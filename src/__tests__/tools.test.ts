@@ -1,5 +1,5 @@
-import { describe, expect, it, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { PDFDocument } from 'pdf-lib';
 import {
@@ -24,6 +24,7 @@ import {
   SecurityModal,
   WatermarkModal,
 } from '@/components/tools';
+import * as tauriBridge from '@/lib/tauri-bridge';
 import { useAppStore } from '@/store/useAppStore';
 
 describe('toolsUtils', () => {
@@ -228,7 +229,7 @@ describe('T3 Tool Modals', () => {
     expect(screen.getByText('1.7')).toBeTruthy();
   });
 
-  it('renders ConvertExportModal with all 4 tabs', () => {
+  it('renders ConvertExportModal with all 5 tabs', () => {
     render(createElement(ConvertExportModal, { open: true }));
     expect(screen.getByText('Convert & Export Hub')).toBeTruthy();
     expect(screen.getByText('Export Images')).toBeTruthy();
@@ -240,6 +241,9 @@ describe('T3 Tool Modals', () => {
     fireEvent.click(screen.getByText('Images → PDF'));
     expect(screen.getByText('Add Images')).toBeTruthy();
 
+    fireEvent.click(screen.getByText('Word → PDF'));
+    expect(screen.getByText('Add Word Files')).toBeTruthy();
+
     fireEvent.click(screen.getByText('Text / MD'));
     expect(screen.getByText('Extract')).toBeTruthy();
 
@@ -247,10 +251,27 @@ describe('T3 Tool Modals', () => {
     expect(screen.getByText('Print Document')).toBeTruthy();
   });
 
-  it('supports standalone PDF picker when no active tab is open', () => {
+  it('supports standalone PDF picker and Word converter status rendering', async () => {
+    vi.spyOn(tauriBridge, 'detectWordConverters').mockResolvedValue({
+      availableEngines: ['word', 'wps'],
+      defaultEngine: 'word',
+      details: [
+        { id: 'word', name: 'Microsoft Word', available: true, detail: 'Word.Application COM' },
+        { id: 'wps', name: 'WPS Office', available: true, detail: 'KWPS.Application COM' },
+        { id: 'libreoffice', name: 'LibreOffice', available: false, detail: 'not found' },
+      ],
+    });
+
     useAppStore.setState({ tabs: [], activeTabId: null });
-    render(createElement(ConvertExportModal, { open: true, initialTab: 'pdf_to_images' }));
+    const { rerender } = render(createElement(ConvertExportModal, { open: true, initialTab: 'pdf_to_images' }));
     expect(screen.getByText('Choose PDF')).toBeTruthy();
+
+    rerender(createElement(ConvertExportModal, { open: true, initialTab: 'word_to_pdf' }));
+    await waitFor(() => {
+      expect(screen.getAllByText('Microsoft Word').length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.getByText('Convert & Merge')).toBeTruthy();
+    vi.restoreAllMocks();
   });
 });
 

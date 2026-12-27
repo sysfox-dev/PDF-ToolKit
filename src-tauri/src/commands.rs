@@ -11,6 +11,7 @@ use crate::pdf::pages::{self, PageRange, SplitMode};
 use crate::pdf::redact::{self, RedactionRegion, RedactionReport};
 use crate::pdf::security::{self, SanitizeOptions, SanitizeReport, SecurityOptions};
 use crate::pdf::watermark::{self, BatesConfig, HeaderFooterConfig, WatermarkConfig};
+use crate::pdf::word::{self, WordConverterInfo};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PingResponse {
@@ -340,6 +341,62 @@ pub fn crop_pages(
 pub struct OutputFilePayload {
     pub file_name: String,
     pub bytes_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WordConvertResponse {
+    pub bytes_base64: String,
+    pub engine_used: String,
+    pub page_count: usize,
+    pub file_size_bytes: usize,
+}
+
+#[tauri::command]
+pub async fn detect_word_converters() -> Result<WordConverterInfo, String> {
+    tauri::async_runtime::spawn_blocking(word::detect_word_converters)
+        .await
+        .map_err(|e| format!("failed to join word converter detection task: {e}"))
+}
+
+#[tauri::command]
+pub async fn word_file_to_pdf(
+    input_path: String,
+    engine: Option<String>,
+) -> Result<WordConvertResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = word::convert_word_path_to_pdf(Path::new(&input_path), engine.as_deref())?;
+        let file_size_bytes = res.pdf_bytes.len();
+        Ok(WordConvertResponse {
+            bytes_base64: encode_b64(&res.pdf_bytes),
+            engine_used: res.engine_used,
+            page_count: res.page_count,
+            file_size_bytes,
+        })
+    })
+    .await
+    .map_err(|e| format!("failed to join word conversion task: {e}"))?
+}
+
+#[tauri::command]
+pub async fn word_bytes_to_pdf(
+    bytes_base64: String,
+    file_name: String,
+    engine: Option<String>,
+) -> Result<WordConvertResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = decode_b64(&bytes_base64)?;
+        let res = word::convert_word_bytes_to_pdf(&bytes, &file_name, engine.as_deref())?;
+        let file_size_bytes = res.pdf_bytes.len();
+        Ok(WordConvertResponse {
+            bytes_base64: encode_b64(&res.pdf_bytes),
+            engine_used: res.engine_used,
+            page_count: res.page_count,
+            file_size_bytes,
+        })
+    })
+    .await
+    .map_err(|e| format!("failed to join word conversion task: {e}"))?
 }
 
 #[tauri::command]

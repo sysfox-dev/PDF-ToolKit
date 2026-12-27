@@ -8,6 +8,7 @@ import {
   FileImage,
   FileOutput,
   FileText,
+  FileType2,
   GitCompareArrows,
   Hash,
   Lock,
@@ -141,6 +142,7 @@ const STANDALONE_MODALS = new Set<ToolModalId>([
   'merge',
   'images_to_pdf',
   'export_images',
+  'word_to_pdf',
   'settings',
   'shortcuts',
 ]);
@@ -191,6 +193,7 @@ const TOOL_GROUPS: Array<{
       { id: 'diff', icon: GitCompareArrows, titleZh: '文档对比', titleEn: 'Compare PDF', descZh: '同步滚动、像素热力图与文本差异', descEn: 'Side-by-side visual & text diff', tint: '#0f766e' },
       { id: 'ocr', icon: ScanText, titleZh: 'OCR 文字识别', titleEn: 'OCR Text', descZh: '按需加载本地识别引擎生成检索层', descEn: 'On-demand local recognition engine', tint: '#ea580c' },
       { id: 'export_images', icon: FileOutput, titleZh: 'PDF 转图片', titleEn: 'PDF to Images', descZh: '逐页导出 PNG/JPG/WebP 或合成长图', descEn: 'Export PNG/JPG/WebP or stitch a long image', tint: '#475569' },
+      { id: 'word_to_pdf', icon: FileType2, titleZh: 'Word 转 PDF', titleEn: 'Word to PDF', descZh: '本地 Word / WPS / LibreOffice 批量转换', descEn: 'Batch convert docx/doc/rtf/odt locally', tint: '#1d4ed8' },
       { id: 'images_to_pdf', icon: FileImage, titleZh: '图片转 PDF', titleEn: 'Images to PDF', descZh: '多图排序、边距与页面方向设置', descEn: 'Combine images into a multi-page PDF', tint: '#334155' },
       { id: 'export_text', icon: FileText, titleZh: '导出文本 / MD', titleEn: 'Export Text / MD', descZh: '提取纯文本或结构化 Markdown', descEn: 'Extract plain text or Markdown', tint: '#64748b' },
     ],
@@ -755,6 +758,7 @@ export function App() {
       {activeModal === 'diff' && <CompareView open onClose={closeModal} />}
       {activeModal === 'ocr' && <OcrModal open onClose={closeModal} />}
       {(activeModal === 'images_to_pdf' ||
+        activeModal === 'word_to_pdf' ||
         activeModal === 'export_text' ||
         activeModal === 'export_markdown' ||
         activeModal === 'export_images') && (
@@ -763,9 +767,11 @@ export function App() {
           initialTab={
             activeModal === 'images_to_pdf'
               ? 'images_to_pdf'
-              : activeModal === 'export_images'
-                ? 'pdf_to_images'
-                : 'pdf_to_text'
+              : activeModal === 'word_to_pdf'
+                ? 'word_to_pdf'
+                : activeModal === 'export_images'
+                  ? 'pdf_to_images'
+                  : 'pdf_to_text'
           }
           initialTextFormat={activeModal === 'export_markdown' ? 'md' : 'txt'}
           onClose={closeModal}

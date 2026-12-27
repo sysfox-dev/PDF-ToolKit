@@ -57,6 +57,7 @@ export type ToolModalId =
   | 'bates'
   | 'metadata'
   | 'images_to_pdf'
+  | 'word_to_pdf'
   | 'export_text'
   | 'export_markdown'
   | 'export_images'
@@ -506,8 +507,28 @@ export interface SearchMatch {
 }
 
 /* ------------------------------------------------------------------ */
-/* Long-Image Stitch & PDF Page Stitch                                */
+/* Word Conversion, Long-Image Stitch & PDF Page Stitch               */
 /* ------------------------------------------------------------------ */
+
+export interface WordEngineStatus {
+  id: string;
+  name: string;
+  available: boolean;
+  detail?: string;
+}
+
+export interface WordConverterInfo {
+  availableEngines: string[];
+  defaultEngine: string | null;
+  details: WordEngineStatus[];
+}
+
+export interface WordConvertResult {
+  bytes: Uint8Array;
+  engineUsed: string;
+  pageCount: number;
+  fileSizeBytes: number;
+}
 
 export interface StitchImagesOptions {
   format: 'png' | 'jpeg' | 'webp';

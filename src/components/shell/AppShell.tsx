@@ -7,6 +7,7 @@ import {
   FileImage,
   FileOutput,
   FilePlus2,
+  FileType2,
   FolderOpen,
   Gauge,
   GitCompareArrows,
@@ -372,6 +373,15 @@ export function AppShell({
         keywords: ['image', 'png', 'jpg', 'webp', 'pdf', '图片转pdf'],
         icon: <FileImage size={13} />,
         onExecute: () => triggerTool('images_to_pdf'),
+      },
+      {
+        id: 'tool.word_to_pdf',
+        title: t.quickTools.wordToPdf,
+        subtitle: t.quickTools.wordToPdfDesc,
+        group: 'tools',
+        keywords: ['word', 'docx', 'doc', 'rtf', 'odt', 'wps', 'libreoffice', 'word转pdf'],
+        icon: <FileType2 size={13} />,
+        onExecute: () => triggerTool('word_to_pdf'),
       },
       {
         id: 'tool.split',
