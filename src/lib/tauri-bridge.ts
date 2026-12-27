@@ -771,8 +771,8 @@ export async function extractText(bytes: Uint8Array, pages?: number[]): Promise<
       // Fallback via PDF.js
     }
   }
-  const pdfjs = await import('pdfjs-dist');
-  const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+  const { loadPdfDocument } = await import('./pdfjs');
+  const doc = await loadPdfDocument(bytes).promise;
   const targets = pages ?? Array.from({ length: doc.numPages }, (_, i) => i);
   const chunks: string[] = [];
   for (const idx of targets) {

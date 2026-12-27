@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/display/api';
 import { PDFDocument } from 'pdf-lib';
 import { useAppStore } from '@/store/useAppStore';
 import { generateSamplePdf, generateStressTestPdf } from '@/lib/samplePdf';
@@ -7,6 +8,8 @@ import {
   isTauriEnvironment,
   openPdfDialog,
   pingEngine,
+  reorderPages,
+  rotatePages,
   savePdfDialog,
 } from '@/lib/tauri-bridge';
 import {
@@ -40,9 +43,19 @@ import {
   SecurityModal,
   WatermarkModal,
 } from '@/components/tools';
-import { PdfViewport, PerfHud } from '@/components/viewer';
+import {
+  BookmarkPanel,
+  OutlinePanel,
+  PdfViewport,
+  PerfHud,
+  SearchBar,
+  SearchHighlightOverlay,
+  TextLayer,
+  ThumbnailSidebar,
+  type TextSelectionPayload,
+} from '@/components/viewer';
 import { serializePdfDocument } from '@/engine/pdfSerializer';
-import type { PageGeometry, PageRotation, ToolModalId } from '@/types/pdf';
+import type { PageGeometry, PageRotation, PdfRect, ToolModalId } from '@/types/pdf';
 
 async function loadDocumentTabFromBytes(
   name: string,
@@ -104,6 +117,7 @@ export function App() {
   const tabs = useAppStore((s) => s.tabs);
   const activeTabId = useAppStore((s) => s.activeTabId);
   const openTab = useAppStore((s) => s.openTab);
+  const updateTabBytes = useAppStore((s) => s.updateTabBytes);
   const markTabDirty = useAppStore((s) => s.markTabDirty);
   const jumpToPage = useAppStore((s) => s.jumpToPage);
   const annotationsByDoc = useAppStore((s) => s.annotationsByDoc);
@@ -123,6 +137,11 @@ export function App() {
   const [measureScaleRatio, setMeasureScaleRatio] = useState(1);
   const [measureUnit, setMeasureUnit] = useState<DisplayMeasurementUnit>('mm');
   const [measureSnapEnabled, setMeasureSnapEnabled] = useState(true);
+  const [pdfDocProxy, setPdfDocProxy] = useState<PDFDocumentProxy | null>(null);
+  const [pendingSelection, setPendingSelection] = useState<{
+    pageIndex: number;
+    rects: PdfRect[];
+  } | null>(null);
   const [viewportStats, setViewportStats] = useState({
     activeDomPages: 0,
     totalPages: 0,
@@ -137,6 +156,13 @@ export function App() {
     activeTool === 'measure_distance' ||
     activeTool === 'measure_perimeter' ||
     activeTool === 'measure_area';
+  const isTextMarkupOrSelect =
+    activeTool === 'select' ||
+    activeTool === 'text_select' ||
+    activeTool === 'highlight' ||
+    activeTool === 'underline' ||
+    activeTool === 'strikeout' ||
+    activeTool === 'squiggly';
 
   useEffect(() => {
     let active = true;
@@ -240,6 +266,67 @@ export function App() {
     [openModal],
   );
 
+  const handleThumbRotate = useCallback(
+    async (pageIndex: number, delta: 90 | -90) => {
+      if (!activeTab) return;
+      const nextBytes = await rotatePages(activeTab.bytes, [pageIndex], delta);
+      const nextGeos = activeTab.geometries.map((g, i) =>
+        i === pageIndex
+          ? { ...g, rotation: ((((g.rotation + delta) % 360) + 360) % 360) as PageRotation }
+          : g,
+      );
+      updateTabBytes(activeTab.id, nextBytes, { geometries: nextGeos, dirty: true });
+    },
+    [activeTab, updateTabBytes],
+  );
+
+  const handleThumbDuplicate = useCallback(
+    async (pageIndex: number) => {
+      if (!activeTab) return;
+      const order = activeTab.geometries.map((_, i) => i);
+      order.splice(pageIndex + 1, 0, pageIndex);
+      const nextBytes = await reorderPages(activeTab.bytes, order);
+      const nextGeos = order.map((orig, i) => ({ ...activeTab.geometries[orig], pageIndex: i }));
+      updateTabBytes(activeTab.id, nextBytes, {
+        pageCount: order.length,
+        geometries: nextGeos,
+        dirty: true,
+      });
+    },
+    [activeTab, updateTabBytes],
+  );
+
+  const handleThumbDelete = useCallback(
+    async (pageIndex: number) => {
+      if (!activeTab || activeTab.pageCount <= 1) return;
+      const order = activeTab.geometries.map((_, i) => i).filter((i) => i !== pageIndex);
+      const nextBytes = await reorderPages(activeTab.bytes, order);
+      const nextGeos = order.map((orig, i) => ({ ...activeTab.geometries[orig], pageIndex: i }));
+      updateTabBytes(activeTab.id, nextBytes, {
+        pageCount: order.length,
+        geometries: nextGeos,
+        dirty: true,
+      });
+    },
+    [activeTab, updateTabBytes],
+  );
+
+  const handleThumbExtract = useCallback(
+    async (pageIndex: number) => {
+      if (!activeTab) return;
+      const nextBytes = await reorderPages(activeTab.bytes, [pageIndex]);
+      const base = activeTab.name.replace(/\.pdf$/i, '');
+      await openBytesAsTab(`${base}-page-${pageIndex + 1}.pdf`, nextBytes, null);
+    },
+    [activeTab, openBytesAsTab],
+  );
+
+  const handleTextSelect = useCallback((payload: TextSelectionPayload) => {
+    if (payload.rects.length > 0) {
+      setPendingSelection({ pageIndex: payload.pageIndex, rects: payload.rects });
+    }
+  }, []);
+
   return (
     <>
       <AppShell
@@ -255,12 +342,39 @@ export function App() {
         onOpenToolModal={handleOpenToolModal}
         onTogglePresentation={() => setPresentationMode((v) => !v)}
         floatingOverlayContent={
-          <PerfHud
-            activeDomPages={viewportStats.activeDomPages}
-            totalPages={viewportStats.totalPages}
-            cacheHitRate={viewportStats.cacheHitRate}
-          />
+          <>
+            {activeTab && (
+              <SearchBar
+                docId={activeTab.id}
+                revision={activeTab.revision}
+                pdfDoc={pdfDocProxy}
+              />
+            )}
+            <PerfHud
+              activeDomPages={viewportStats.activeDomPages}
+              totalPages={viewportStats.totalPages}
+              cacheHitRate={viewportStats.cacheHitRate}
+            />
+          </>
         }
+        thumbnailsContent={
+          activeTab ? (
+            <ThumbnailSidebar
+              tab={activeTab}
+              pdfDoc={pdfDocProxy}
+              onRotatePage={handleThumbRotate}
+              onDuplicatePage={handleThumbDuplicate}
+              onDeletePage={handleThumbDelete}
+              onExtractPage={handleThumbExtract}
+            />
+          ) : undefined
+        }
+        outlineContent={
+          activeTab ? (
+            <OutlinePanel tab={activeTab} pdfDoc={pdfDocProxy} />
+          ) : undefined
+        }
+        bookmarksContent={activeTab ? <BookmarkPanel tab={activeTab} /> : undefined}
         subToolbarContent={
           activeTab && appMode === 'annotate' ? (
             <AnnotationToolbar
@@ -311,7 +425,27 @@ export function App() {
             tab={activeTab}
             presentationMode={presentationMode}
             onExitPresentation={() => setPresentationMode(false)}
+            onPdfDocumentReady={setPdfDocProxy}
             onViewportStats={setViewportStats}
+            renderTextLayer={(
+              pageNumber: number,
+              width: number,
+              height: number,
+              scale: number,
+              rotation: PageRotation,
+              pdfPage: PDFPageProxy | null,
+            ) => (
+              <TextLayer
+                pageNumber={pageNumber}
+                width={width}
+                height={height}
+                scale={scale}
+                rotation={rotation}
+                pdfPage={pdfPage}
+                interactive={isTextMarkupOrSelect}
+                onTextSelect={handleTextSelect}
+              />
+            )}
             renderPageOverlay={(
               pageNumber: number,
               width: number,
@@ -320,6 +454,11 @@ export function App() {
               rotation: PageRotation,
             ) => (
               <>
+                <SearchHighlightOverlay
+                  pageIndex={pageNumber - 1}
+                  width={width}
+                  height={height}
+                />
                 <AnnotationLayer
                   docId={activeTab.id}
                   pageIndex={pageNumber - 1}
@@ -327,6 +466,12 @@ export function App() {
                   height={height}
                   scale={scale}
                   rotation={rotation}
+                  pendingSelectionRects={
+                    pendingSelection?.pageIndex === pageNumber - 1
+                      ? pendingSelection.rects
+                      : undefined
+                  }
+                  onSelectionConsumed={() => setPendingSelection(null)}
                 />
                 <MeasurementOverlay
                   docId={activeTab.id}
