@@ -6,6 +6,30 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-27
+
+全面增强多格式文件转 PDF 工作流，覆盖 Office 全家桶、更多图片格式以及免 Office 离线文本/网页/表格转换。
+
+### Added
+- **统一「文件 → PDF」混合批量转换队列（`ConvertExportModal`）**
+  - 支持同时拖入 Word、Excel、PowerPoint、图片、TXT、Markdown、HTML 与 CSV，在单一队列中排序、查看每项类型徽章与转换状态，并一键「转换并打开」「转换并保存」或「转换并合并为一个 PDF」。
+  - 打通首页 `HomeView` 拖放入口：拖入 PDF 直接阅读，拖入受支持的非 PDF 文件自动打开转换队列准备转换；混合拖入时同时打开 PDF 并将可转换文件加入队列。
+  - 在快捷工具、工具中心与命令面板（`Ctrl+K`）中新增「文件转 PDF」入口，完整保留原有「Word 转 PDF」与「图片转 PDF」入口。
+- **Office 全家桶本地转换引擎（`src-tauri/src/pdf/word.rs`）**
+  - 在原有 Word（`.docx` / `.doc` / `.rtf` / `.odt`）基础上新增 **Excel**（`.xlsx` / `.xls` / `.xlsm` / `.ods` / `.csv`）与 **PowerPoint**（`.pptx` / `.ppt` / `.ppsx` / `.odp`）本地转换支持。
+  - 统一探测并调用 Microsoft Office（Word / Excel / PowerPoint COM）、WPS Office（文字 / 表格 / 演示 COM）与 LibreOffice（`soffice --headless`），PowerPoint 采用隐藏窗口 `WithWindow=0` 避免弹窗干扰。
+  - 新增 Tauri IPC 命令：`detect_office_converters`、`office_file_to_pdf`、`office_bytes_to_pdf`。
+- **扩展图片格式支持并接入 Rust 原生转换后端**
+  - `src-tauri/Cargo.toml` 为 `image` 启用纯 Rust `bmp`、`gif`、`tiff`、`ico` 特性；前端支持 PNG / JPG / WebP / BMP / GIF / TIFF / ICO / SVG。
+  - 新增 `imagesToPdfWithOptions` 桥接，优先调用 Rust `images_to_pdf_with_options` 无损编码并保留浏览器/SVG 自动回退。
+- **免 Office 离线文本 / Markdown / HTML / CSV 转 PDF（`src/components/tools/textToPdf.ts`）**
+  - 新增离线分页渲染引擎，支持中文与系统字体、自动换行、标题、列表、引用、代码块、分隔线及 RFC-4180 CSV/HTML/Markdown 表格，并在 `DOMParser` 解析阶段剥离 `<script>` / `<style>` / `<iframe>` 等潜在风险标签与外链。
+  - `.csv` 在桌面端检测到 Excel/WPS/LibreOffice 时优先走本地 Office 引擎输出矢量 PDF，不可用时自动回退至内置离线表格渲染。
+
+### Changed
+- 更新 `HomeView` 拖放区文案与中英文词条（`zh-CN` / `en-US`）。
+- 补齐前端与 Rust 单元测试（新增 `fileConvert.test.ts`、Office 分类/引擎解析测试及多图片格式转 PDF 测试）。
+
 ## [1.0.0] - 2026-12-27
 
 首个正式发布版本 **PDF-Toolkit v1.0.0**，基于 Tauri v2 + React 19 + TypeScript + Rust 打造的高性能 100% 本地化桌面 PDF 工作站。
@@ -55,4 +79,5 @@
 ### Added
 - 初始 Tauri v2 + React + Rust 工程脚手架与基础模块。
 
+[1.0.1]: https://github.com/sysfox-dev/PDF-ToolKit/releases/tag/v1.0.1
 [1.0.0]: https://github.com/sysfox-dev/PDF-ToolKit/releases/tag/v1.0.0
