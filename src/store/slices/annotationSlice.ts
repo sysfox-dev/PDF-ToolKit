@@ -1,4 +1,4 @@
-import type { Annotation } from '@/types/pdf';
+import type { Annotation, StampPreset } from '@/types/pdf';
 import type { StoreSlice } from './types';
 
 export interface ToolStyleDefaults {
@@ -9,11 +9,21 @@ export interface ToolStyleDefaults {
   fontSize: number;
   fontFamily: string;
   borderStyle: 'solid' | 'dashed';
+  stampPreset: StampPreset;
+  customStampLabel: string;
+  customStampSublabel: string;
+  highlighterMode: boolean;
+  eraserMode: boolean;
 }
 
 export interface AnnotationHistoryState {
   past: Annotation[][];
   future: Annotation[][];
+}
+
+export interface UpdateAnnotationOptions {
+  /** Skip pushing a history snapshot (e.g., during pointer drag/resize). */
+  skipHistory?: boolean;
 }
 
 export interface AnnotationSlice {
@@ -24,7 +34,13 @@ export interface AnnotationSlice {
   savedSignatures: string[];
 
   addAnnotation: (docId: string, annotation: Annotation) => void;
-  updateAnnotation: (docId: string, annotationId: string, patch: Partial<Annotation>) => void;
+  updateAnnotation: (
+    docId: string,
+    annotationId: string,
+    patch: Partial<Annotation>,
+    options?: UpdateAnnotationOptions,
+  ) => void;
+  commitAnnotationSnapshot: (docId: string, snapshot: Annotation[]) => void;
   deleteAnnotation: (docId: string, annotationId: string) => void;
   clearAnnotationsForDoc: (docId: string) => void;
   setAnnotationsForDoc: (docId: string, annotations: Annotation[]) => void;
@@ -32,6 +48,8 @@ export interface AnnotationSlice {
   setToolStyle: (patch: Partial<ToolStyleDefaults>) => void;
   undoAnnotation: (docId: string) => void;
   redoAnnotation: (docId: string) => void;
+  canUndoAnnotation: (docId: string) => boolean;
+  canRedoAnnotation: (docId: string) => boolean;
   addSavedSignature: (dataUrl: string) => void;
   removeSavedSignature: (index: number) => void;
 }
@@ -51,7 +69,7 @@ function pushHistory(
   };
 }
 
-export const createAnnotationSlice: StoreSlice<AnnotationSlice> = (set) => ({
+export const createAnnotationSlice: StoreSlice<AnnotationSlice> = (set, get) => ({
   annotationsByDoc: {},
   selectedAnnotationId: null,
   toolStyle: {
@@ -62,6 +80,11 @@ export const createAnnotationSlice: StoreSlice<AnnotationSlice> = (set) => ({
     fontSize: 14,
     fontFamily: 'Helvetica',
     borderStyle: 'solid',
+    stampPreset: 'APPROVED',
+    customStampLabel: '自定义印章',
+    customStampSublabel: '',
+    highlighterMode: false,
+    eraserMode: false,
   },
   annotationHistoryByDoc: {},
   savedSignatures: [],
@@ -80,7 +103,7 @@ export const createAnnotationSlice: StoreSlice<AnnotationSlice> = (set) => ({
       };
     }),
 
-  updateAnnotation: (docId, annotationId, patch) =>
+  updateAnnotation: (docId, annotationId, patch, options) =>
     set((state) => {
       const current = state.annotationsByDoc[docId] ?? [];
       const next = current.map((item) =>
@@ -93,15 +116,23 @@ export const createAnnotationSlice: StoreSlice<AnnotationSlice> = (set) => ({
           ...state.annotationsByDoc,
           [docId]: next,
         },
-        annotationHistoryByDoc: pushHistory(state.annotationHistoryByDoc, docId, current),
+        annotationHistoryByDoc: options?.skipHistory
+          ? state.annotationHistoryByDoc
+          : pushHistory(state.annotationHistoryByDoc, docId, current),
         tabs: state.tabs.map((t) => (t.id === docId ? { ...t, dirty: true } : t)),
       };
     }),
+
+  commitAnnotationSnapshot: (docId, snapshot) =>
+    set((state) => ({
+      annotationHistoryByDoc: pushHistory(state.annotationHistoryByDoc, docId, snapshot),
+    })),
 
   deleteAnnotation: (docId, annotationId) =>
     set((state) => {
       const current = state.annotationsByDoc[docId] ?? [];
       const next = current.filter((a) => a.id !== annotationId);
+      if (next.length === current.length) return state;
       return {
         annotationsByDoc: {
           ...state.annotationsByDoc,
@@ -117,10 +148,12 @@ export const createAnnotationSlice: StoreSlice<AnnotationSlice> = (set) => ({
   clearAnnotationsForDoc: (docId) =>
     set((state) => {
       const current = state.annotationsByDoc[docId] ?? [];
+      if (current.length === 0) return state;
       return {
         annotationsByDoc: { ...state.annotationsByDoc, [docId]: [] },
         annotationHistoryByDoc: pushHistory(state.annotationHistoryByDoc, docId, current),
         selectedAnnotationId: null,
+        tabs: state.tabs.map((t) => (t.id === docId ? { ...t, dirty: true } : t)),
       };
     }),
 
@@ -171,6 +204,10 @@ export const createAnnotationSlice: StoreSlice<AnnotationSlice> = (set) => ({
         selectedAnnotationId: null,
       };
     }),
+
+  canUndoAnnotation: (docId) => (get().annotationHistoryByDoc[docId]?.past.length ?? 0) > 0,
+
+  canRedoAnnotation: (docId) => (get().annotationHistoryByDoc[docId]?.future.length ?? 0) > 0,
 
   addSavedSignature: (dataUrl) =>
     set((state) => ({ savedSignatures: [...state.savedSignatures, dataUrl] })),

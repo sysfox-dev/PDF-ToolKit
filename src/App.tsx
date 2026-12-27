@@ -21,6 +21,8 @@ import {
   PageOrganizerView,
   SplitStudioModal,
 } from '@/components/organizer';
+import { AnnotationToolbar, AnnotationsSidebar } from '@/components/annotations';
+import { serializePdfDocument } from '@/engine/pdfSerializer';
 import type { PageGeometry, ToolModalId } from '@/types/pdf';
 
 async function loadDocumentTabFromBytes(
@@ -78,10 +80,13 @@ async function loadDocumentTabFromBytes(
 
 export function App() {
   const locale = useAppStore((s) => s.locale);
+  const appMode = useAppStore((s) => s.appMode);
   const tabs = useAppStore((s) => s.tabs);
   const activeTabId = useAppStore((s) => s.activeTabId);
   const openTab = useAppStore((s) => s.openTab);
   const markTabDirty = useAppStore((s) => s.markTabDirty);
+  const jumpToPage = useAppStore((s) => s.jumpToPage);
+  const annotationsByDoc = useAppStore((s) => s.annotationsByDoc);
   const activeModal = useAppStore((s) => s.activeModal);
   const openModal = useAppStore((s) => s.openModal);
   const closeModal = useAppStore((s) => s.closeModal);
@@ -176,7 +181,12 @@ export function App() {
   const handleSave = useCallback(async () => {
     if (!activeTab) return;
     try {
-      const savedPath = await savePdfDialog(activeTab.bytes, activeTab.name, activeTab.filePath);
+      const docAnnotations = annotationsByDoc[activeTab.id] ?? [];
+      const bytesToSave =
+        docAnnotations.length > 0
+          ? await serializePdfDocument(activeTab.bytes, { annotations: docAnnotations })
+          : activeTab.bytes;
+      const savedPath = await savePdfDialog(bytesToSave, activeTab.name, activeTab.filePath);
       if (savedPath) {
         markTabDirty(activeTab.id, false);
         pushToast('success', locale === 'zh-CN' ? `已保存: ${activeTab.name}` : `Saved: ${activeTab.name}`);
@@ -184,7 +194,7 @@ export function App() {
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : String(err));
     }
-  }, [activeTab, locale, markTabDirty, pushToast]);
+  }, [activeTab, annotationsByDoc, locale, markTabDirty, pushToast]);
 
   const handleOpenToolModal = useCallback(
     (modal: ToolModalId) => {
@@ -206,6 +216,20 @@ export function App() {
         onSave={handleSave}
         onExport={handleSave}
         onOpenToolModal={handleOpenToolModal}
+        subToolbarContent={
+          activeTab && appMode === 'annotate' ? (
+            <AnnotationToolbar docId={activeTab.id} />
+          ) : undefined
+        }
+        annotationsContent={
+          activeTab ? (
+            <AnnotationsSidebar
+              docId={activeTab.id}
+              documentName={activeTab.name}
+              onJumpToAnnotation={(ann) => jumpToPage(ann.pageIndex + 1)}
+            />
+          ) : undefined
+        }
         organizerView={
           <PageOrganizerView
             onOpenCrop={() => openModal('crop')}
